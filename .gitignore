@@ -5,3 +5,8 @@ local.properties
 .idea/
 *.iml
 .DS_Store
+
+# Swift: SwiftPM output.
+.build/
+.swiftpm/
+Package.resolved
