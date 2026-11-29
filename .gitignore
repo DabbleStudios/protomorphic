@@ -6,7 +6,10 @@ local.properties
 *.iml
 .DS_Store
 
-# Swift: SwiftPM output.
+# Swift: SwiftPM output, and sources the Gradle build generates for the Swift tests.
 .build/
 .swiftpm/
 Package.resolved
+conformance/swift/Tests/ConformanceTests/Generated/
+conformance/swift/Tests/ConformanceTests/Goldens/
+conformance-suite/swift/Sources/Testee/Generated/

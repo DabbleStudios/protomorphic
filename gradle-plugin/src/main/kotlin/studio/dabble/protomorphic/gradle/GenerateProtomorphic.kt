@@ -5,8 +5,10 @@ import org.gradle.api.file.ArchiveOperations
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
@@ -18,12 +20,13 @@ import java.io.File
 import javax.inject.Inject
 
 /**
- * Runs protoc with protoc-gen-protomorphic-kotlin on every .proto file under [sources], resolving imports
- * from [includes], the well-known protos and protomorphic/options.proto, and writes the Kotlin to
- * [outputDir]. Schema rule violations reported by the plugin fail the task with protoc's message.
+ * Runs protoc with a protomorphic generator ([language]: `kotlin` or `swift`) on every .proto file
+ * under [sources], resolving imports from [includes], the well-known protos and
+ * protomorphic/options.proto, and writes the code to [outputDir]. Schema rule violations reported by
+ * the generator fail the task with protoc's message.
  */
 @CacheableTask
-abstract class GenerateProtomorphicKotlin @Inject constructor(
+abstract class GenerateProtomorphic @Inject constructor(
     private val exec: ExecOperations,
     private val fileSystem: FileSystemOperations,
     private val archives: ArchiveOperations,
@@ -39,7 +42,11 @@ abstract class GenerateProtomorphicKotlin @Inject constructor(
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val wellKnownProtos: ConfigurableFileCollection
 
-    /** protoc-gen-protomorphic-kotlin and its dependencies. */
+    /** The generator's language: protoc-gen-protomorphic-<language>. */
+    @get:Input
+    abstract val language: Property<String>
+
+    /** The generator and its dependencies. */
     @get:Classpath
     abstract val generatorClasspath: ConfigurableFileCollection
 
@@ -80,10 +87,11 @@ abstract class GenerateProtomorphicKotlin @Inject constructor(
             protoc.singleFile.copyTo(it, overwrite = true)
             it.setExecutable(true)
         }
-        val plugin = work.resolve("protoc-gen-protomorphic-kotlin").also { script ->
+        val language = language.get()
+        val plugin = work.resolve("protoc-gen-protomorphic-$language").also { script ->
             val java = File(System.getProperty("java.home"), "bin/java").absolutePath
             val classpath = generatorClasspath.files.joinToString(File.pathSeparator) { it.absolutePath }
-            script.writeText("#!/bin/sh\nexec \"$java\" -cp \"$classpath\" $MAIN_CLASS \"\$@\"\n")
+            script.writeText("#!/bin/sh\nexec \"$java\" -cp \"$classpath\" studio.dabble.protomorphic.$language.MainKt \"\$@\"\n")
             script.setExecutable(true)
         }
 
@@ -91,8 +99,8 @@ abstract class GenerateProtomorphicKotlin @Inject constructor(
             commandLine(
                 buildList {
                     add(protocExe.absolutePath)
-                    add("--plugin=protoc-gen-protomorphic-kotlin=${plugin.absolutePath}")
-                    add("--protomorphic-kotlin_out=${out.absolutePath}")
+                    add("--plugin=protoc-gen-protomorphic-$language=${plugin.absolutePath}")
+                    add("--protomorphic-${language}_out=${out.absolutePath}")
                     add("-I${root.absolutePath}")
                     includes.files.forEach { add("-I${it.absolutePath}") }
                     add("-I${protoPath.absolutePath}")
@@ -105,6 +113,5 @@ abstract class GenerateProtomorphicKotlin @Inject constructor(
 
     private companion object {
         const val OPTIONS = "protomorphic/options.proto"
-        const val MAIN_CLASS = "studio.dabble.protomorphic.kotlin.MainKt"
     }
 }

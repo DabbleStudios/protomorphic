@@ -80,6 +80,24 @@ val conformanceProto by tasks.registering(ExtractProtos::class) {
 protomorphic {
     useLocalProjects = true
     sourceDir = testProtos.flatMap { it.outputDir }
+    // The Swift testee (swift/) compiles these.
+    swiftOutputDir = layout.projectDirectory.dir("swift/Sources/Testee/Generated/Tests")
+}
+
+// The Swift testee decodes the runner's requests with Swift generated from conformance.proto too.
+val generateSwiftConformanceProto by tasks.registering(studio.dabble.protomorphic.gradle.GenerateProtomorphic::class) {
+    language = "swift"
+    protoc.from(configurations.named("protomorphicProtoc"))
+    wellKnownProtos.from(configurations.named("protomorphicWellKnownProtos"))
+    generatorClasspath.from(configurations.named("protomorphicSwiftGenerator"))
+    sources = conformanceProto.flatMap { it.outputDir }
+    outputDir = layout.projectDirectory.dir("swift/Sources/Testee/Generated/Conformance")
+}
+
+val generateSwiftTestee by tasks.registering {
+    group = "verification"
+    description = "Generates the Swift testee's sources; then build it with `swift build -c release --package-path conformance-suite/swift`."
+    dependsOn(tasks.named("generateProtomorphicSwift"), generateSwiftConformanceProto)
 }
 
 /** The runner's own request and response messages, with protobuf-java, so the harness does not depend on the code under test. */
@@ -132,14 +150,8 @@ application {
 }
 
 // Needs a conformance_test_runner, built by build-runner.sh: -PconformanceRunner=<path>.
-val runConformanceSuite by tasks.registering(Exec::class) {
-    group = "verification"
-    description = "Runs protobuf's conformance_test_runner against the testee, failing on tests not in failure_list.txt."
-    dependsOn(tasks.installDist)
+fun Exec.runner(testee: Provider<RegularFile>, failureList: RegularFile, output: Provider<Directory>) {
     val runner = providers.gradleProperty("conformanceRunner")
-    val testee = layout.buildDirectory.file("install/conformance-suite/bin/conformance-suite")
-    val failureList = layout.projectDirectory.file("failure_list.txt")
-    val output = layout.buildDirectory.dir("conformance")
     inputs.file(failureList)
     doFirst { output.get().asFile.mkdirs() }
     executable(runner.orElse(provider { throw GradleException("Pass -PconformanceRunner=<path to conformance_test_runner>") }).get())
@@ -152,5 +164,27 @@ val runConformanceSuite by tasks.registering(Exec::class) {
                 testee.get().asFile.absolutePath,
             )
         },
+    )
+}
+
+// The Swift testee must be built first (see generateSwiftTestee).
+val runSwiftConformanceSuite by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Runs protobuf's conformance_test_runner against the Swift testee, failing on tests not in failure_list_swift.txt."
+    runner(
+        provider { layout.projectDirectory.file("swift/.build/release/Testee") },
+        layout.projectDirectory.file("failure_list_swift.txt"),
+        layout.buildDirectory.dir("conformance-swift"),
+    )
+}
+
+val runConformanceSuite by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Runs protobuf's conformance_test_runner against the testee, failing on tests not in failure_list.txt."
+    dependsOn(tasks.installDist)
+    runner(
+        layout.buildDirectory.file("install/conformance-suite/bin/conformance-suite"),
+        layout.projectDirectory.file("failure_list.txt"),
+        layout.buildDirectory.dir("conformance"),
     )
 }
