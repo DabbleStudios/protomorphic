@@ -1,7 +1,7 @@
 # ProtoMorphic
 
-Polymorphism for Protocol Buffers: a protoc plugin, a small Kotlin Multiplatform runtime, and a
-Gradle plugin.
+Polymorphism for Protocol Buffers: protoc plugins for Kotlin and Swift, a small runtime for each,
+and a Gradle plugin.
 
 Protobuf has no interfaces or inheritance. A `oneof` is closed: the message that declares it must
 import every case, which inverts library layering and creates import cycles in recursive trees.
@@ -26,12 +26,18 @@ ProtoMorphic adds **interfaces**: open, typed polymorphism across libraries.
 - **Typed Kotlin Multiplatform code** on the Wire runtime (Android, iOS, JVM). Each interface gets a
   Kotlin `Implementation` interface its implementations implement, typed factories and accessors,
   and an `implementationNumber` for dispatch.
+- **Typed Swift code** on ProtoMorphic's own Swift runtime (iOS, macOS, tvOS, watchOS), with the
+  same shape: value-type structs, an `Implementation` protocol per interface (abstract types become
+  associated types), typed factories and accessors, and `implementationNumber`. The same protos
+  generate both, so a Kotlin and a Swift client agree on the wire.
 - **Build-time rules.** Each library declares its extension-number range and dependencies with
   `option (protomorphic.library)`. The build fails on numbers outside a library's range, overlapping
   ranges, imports of undeclared libraries, or implementations missing an interface's fields or types.
 - **Full proto semantics.** proto3 and editions 2023: implicit and explicit presence, packing, maps,
-  oneofs (as sealed interfaces), nested types, well-known types, preserved unknown fields and enum
-  values. Verified against `protoc --encode` on JVM, iOS and Android (`:conformance`).
+  oneofs (sealed interfaces in Kotlin, enums with associated values in Swift), nested types,
+  well-known types, preserved unknown fields and enum values. Verified against `protoc --encode` on
+  JVM, iOS, Android and macOS (`:conformance`), and against protobuf's official conformance suite
+  (`:conformance-suite`).
 - **Nothing to install.** The Gradle plugin resolves protoc and the generator from Maven.
 
 ## Example
@@ -57,6 +63,17 @@ impl.testTag                                                    // "card"
 when (shape.implementationNumber) { ShapeExtensions.roundedCorner.number -> ... }
 ```
 
+```swift
+let shape: Ui_Shape = Foundation_RoundedCornerShape(radiusDp: 8).toShape()   // or .roundedCorner(...)
+shape.roundedCorner?.radiusDp                                               // 8
+let impl: any Ui_Shape.Implementation = Foundation_RoundedCornerShape(testTag: "card")
+impl.testTag                                                                // "card"
+switch shape.implementationNumber { case Foundation_ShapeExtensions.roundedCorner.number: ... }
+```
+
+Swift has one namespace per module, so Swift types carry the file's `swift_prefix`, or else a
+prefix derived from its package (`ui` -> `Ui_`), as protoc-gen-swift names them.
+
 ## Usage
 
 ```kotlin
@@ -77,25 +94,47 @@ The plugin and its artifacts are on Maven Central, so `mavenCentral()` must be i
 `pluginManagement` and `dependencyResolutionManagement` repositories.
 `protomorphic/options.proto` is on the proto path automatically.
 
+### Swift
+
+The same Gradle plugin generates Swift, with `./gradlew generateProtomorphicSwift`:
+
+```kotlin
+protomorphic {
+    // Default: build/generated/protomorphic-swift. The task replaces the directory's contents.
+    swiftOutputDir = rootProject.layout.projectDirectory.dir("swift/Sources/Contracts/Generated/ui")
+}
+```
+
+The Swift target that compiles the output depends on the runtime in this repository's Swift
+package:
+
+```swift
+.package(url: "https://github.com/DabbleStudios/protomorphic.git", exact: "0.2.0"),
+// ...
+.target(name: "Contracts", dependencies: [.product(name: "ProtoMorphic", package: "protomorphic")]),
+```
+
+Well-known types map to the runtime's Swift types: `AnyMessage`, `ProtoDuration`, `ProtoTimestamp`,
+`ProtoEmpty`, `ProtoValue` (a google.protobuf.Struct is a `[String: ProtoValue]`), and optionals of
+Swift scalars for the wrapper types.
+
 ## Modules
 
 | Module | Artifact | Contents |
 |---|---|---|
 | `rules` | `studio.dabble.protomorphic:rules` | The schema rules and the language-independent schema model (JVM) |
 | `protoc-gen-protomorphic-kotlin` | `studio.dabble.protomorphic:protoc-gen-protomorphic-kotlin` | The Kotlin generator: a protoc plugin that checks the rules and generates Kotlin (JVM) |
+| `protoc-gen-protomorphic-swift` | `studio.dabble.protomorphic:protoc-gen-protomorphic-swift` | The Swift generator: a protoc plugin that checks the rules and generates Swift (JVM) |
 | `runtime` | `studio.dabble.protomorphic:runtime` | `ProtoExtension`, `ProtoExtensions`, `packAny` (KMP) |
+| `swift/` | Swift package `ProtoMorphic` (`Package.swift`) | The Swift runtime: wire format, `ProtoMessage`, extensions, `ProtoFields`, well-known types |
 | `gradle-plugin` | plugin `studio.dabble.protomorphic` | protoc + generator wiring, `protomorphic/options.proto` |
-| `conformance` | - | Tests against `protoc --encode` |
-| `conformance-suite` | - | A testee for protobuf's official conformance suite (binary proto3 and editions); known failures in `failure_list.txt` |
-
-Kotlin is the first target. Swift and Go are planned as thin add-on plugins over the official
-`protoc-gen-swift` / `protoc-gen-go`, which already handle messages and extensions; they add the
-interface layer and reuse `rules`.
+| `conformance` | - | Tests against `protoc --encode`, in Kotlin and in Swift (`conformance/swift`) |
+| `conformance-suite` | - | Testees for protobuf's official conformance suite (binary proto3 and editions), in Kotlin and in Swift (`conformance-suite/swift`); known failures in `failure_list.txt` and `failure_list_swift.txt` |
 
 ## Releasing
 
 Push a `v<version>` tag. The release workflow sets the version from the tag and publishes every
-artifact to Maven Central, signed.
+artifact to Maven Central, signed. Swift Package Manager resolves the Swift runtime from the same tag.
 
 ## License
 

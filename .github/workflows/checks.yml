@@ -58,3 +58,31 @@ jobs:
       - if: steps.runner.outputs.cache-hit != 'true'
         run: conformance-suite/build-runner.sh "${{ steps.protobuf.outputs.release }}" ~/conformance-runner
       - run: ./gradlew :conformance-suite:runConformanceSuite -PconformanceRunner="$HOME/conformance-runner/conformance_test_runner"
+
+  swift:
+    name: Swift
+    # The Swift runtime and generated code target Apple platforms.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+      - run: swift test
+      # The same goldens as the Kotlin conformance tests, on code from protoc-gen-protomorphic-swift.
+      - run: ./gradlew :conformance:generateSwiftConformance :conformance-suite:generateSwiftTestee
+      - run: swift test --package-path conformance/swift
+      - id: protobuf
+        run: echo "release=$(sed -n 's/^protobuf = "4\.\(.*\)"$/\1/p' gradle/libs.versions.toml)" >> "$GITHUB_OUTPUT"
+      - id: runner
+        uses: actions/cache@v6
+        with:
+          path: ~/conformance-runner
+          key: conformance-runner-${{ runner.os }}-${{ steps.protobuf.outputs.release }}-${{ hashFiles('conformance-suite/build-runner.sh') }}
+      - if: steps.runner.outputs.cache-hit != 'true'
+        run: conformance-suite/build-runner.sh "${{ steps.protobuf.outputs.release }}" ~/conformance-runner
+      - run: swift build -c release --package-path conformance-suite/swift
+      - run: ./gradlew :conformance-suite:runSwiftConformanceSuite -PconformanceRunner="$HOME/conformance-runner/conformance_test_runner"
