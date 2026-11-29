@@ -32,6 +32,7 @@ dependencyResolutionManagement {
 
 include(":rules")
 include(":protoc-gen-protomorphic-kotlin")
+include(":protoc-gen-protomorphic-swift")
 include(":runtime")
 include(":conformance")
 include(":conformance-suite")
