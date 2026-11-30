@@ -48,12 +48,21 @@ public struct ProtoField: Sendable {
     public let wireType: WireType
     public let repeated: Bool
     private let messageType: (@Sendable () -> any ProtoMessage.Type)?
+    /// The full proto name of the field's interface, when it holds an implementation.
+    public let implementation: String?
 
-    public init(_ number: Int, _ wireType: WireType, repeated: Bool = false, message: (@Sendable () -> any ProtoMessage.Type)? = nil) {
+    public init(
+        _ number: Int,
+        _ wireType: WireType,
+        repeated: Bool = false,
+        message: (@Sendable () -> any ProtoMessage.Type)? = nil,
+        implementation: String? = nil
+    ) {
         self.number = number
         self.wireType = wireType
         self.repeated = repeated
         self.messageType = message
+        self.implementation = implementation
     }
 
     /// The field's message type, when it is a singular generated message.
