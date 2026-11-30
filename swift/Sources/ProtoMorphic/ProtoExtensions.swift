@@ -61,6 +61,12 @@ public protocol AnyProtoExtension: Sendable {
     var number: Int { get }
     /// Fully-qualified proto name of the extension field, e.g. "example.foundation.v1.rounded_corner".
     var name: String { get }
+    /// Fully-qualified proto name of the value's message type, when the value is a generated message.
+    var valueMessageName: String? { get }
+    /// Reads one value, for readers that only know the extension's number.
+    func readValue(_ reader: inout ProtoReader) throws -> Any
+    /// Writes `value` with this extension's tag, when it is of the extension's value type.
+    func writeValue(_ value: Any, to writer: inout ProtoWriter)
 }
 
 /// One protobuf extension: field [number] of the message [extendee], holding a `Value`.
@@ -81,6 +87,16 @@ public struct ProtoExtension<Value: Sendable>: AnyProtoExtension, CustomStringCo
     }
 
     public var description: String { "ProtoExtension(\(name) = \(number) on \(extendee))" }
+
+    public var valueMessageName: String? { (Value.self as? any ProtoMessage.Type)?.protoMessageName }
+
+    public func readValue(_ reader: inout ProtoReader) throws -> Any { try codec.read(&reader) }
+
+    public func writeValue(_ value: Any, to writer: inout ProtoWriter) {
+        guard let value = value as? Value else { return }
+        writer.writeTag(number, codec.wireType)
+        codec.write(value, to: &writer)
+    }
 }
 
 /// Reads and writes extension fields, which travel in a message's `unknownFields`.

@@ -11,6 +11,7 @@ typealias Superset = Protomorphic_Conformance_V1_Superset
 typealias ExplicitPresence = Protomorphic_Conformance_V1_ExplicitPresence
 typealias ImplicitPresence = Protomorphic_Conformance_V1_ImplicitPresence
 typealias Shape = Protomorphic_Conformance_Ui_V1_Shape
+typealias UnknownShape = Protomorphic_Conformance_Ui_V1_Shape_Unknown
 typealias RectangleShape = Protomorphic_Conformance_Ui_V1_RectangleShape
 typealias ClipModifier = Protomorphic_Conformance_Ui_V1_ClipModifier
 typealias Named = Protomorphic_Conformance_Ui_V1_Named
@@ -48,6 +49,10 @@ func expectConforms<M: ProtoMessage>(_ golden: String, _ value: M, sourceLocatio
 /// of the textprotos in src/test-data, so the Swift and Kotlin code are checked against protobuf
 /// itself, and so against each other.
 struct ConformanceTests {
+    init() {
+        Implementations.register(ShapesExtensions.all + UiExtensions.all)
+    }
+
     @Test func scalars() throws {
         try expectConforms(Goldens.ScalarsFull, Scalars(
             aDouble: 1.5,
@@ -165,61 +170,56 @@ struct ConformanceTests {
     }
 
     @Test func interfaceImplementedByAnotherLibrary() throws {
-        let viaFactory = ClipModifier(shape: .roundedCorner(RoundedCornerShape(radiusDp: 8)))
-        let viaImplementation = ClipModifier(shape: RoundedCornerShape(radiusDp: 8).toShape())
-        #expect(viaFactory == viaImplementation)
-        try expectConforms(Goldens.ClipRounded, viaFactory)
+        try expectConforms(Goldens.ClipRounded, ClipModifier(shape: RoundedCornerShape(radiusDp: 8)))
 
         let shape = try #require(try ClipModifier(serializedData: data(Goldens.ClipRounded)).shape)
-        #expect(shape.roundedCorner?.radiusDp == 8)
-        #expect(shape.circle == nil)
-        #expect(shape.rectangle == nil)
-        #expect(shape.implementationNumber == ShapesExtensions.roundedCorner.number)
+        #expect(shape as? RoundedCornerShape == RoundedCornerShape(radiusDp: 8))
+        #expect(type(of: shape).id == "protomorphic.conformance.foundation.v1.RoundedCornerShape")
     }
 
     @Test func interfaceImplementedByItsOwnLibrary() throws {
-        try expectConforms(Goldens.ClipRectangle, ClipModifier(shape: .rectangle(RectangleShape())))
+        try expectConforms(Goldens.ClipRectangle, ClipModifier(shape: RectangleShape()))
     }
 
-    @Test func anInterfaceHoldsOneImplementation() {
-        let implementation: any Shape.Implementation = CircleShape()
-        let shape = implementation.toShape()
-        #expect(shape.circle == CircleShape())
-        #expect(shape.roundedCorner == nil)
-        #expect(shape.implementationNumber == 1001)
-        #expect(Shape().implementationNumber == nil)
+    @Test func anUnregisteredImplementationDecodesAsUnknown() throws {
+        // A ClipModifier whose Shape holds extension 1999, which no library registers: { 1: { 1999: { 1: "x" } } }.
+        let clip = try ClipModifier(serializedData: data("0a06fa7c030a0178"))
+        let shape = try #require(clip.shape as? UnknownShape)
+        #expect(shape.number == 1999)
+        #expect(shape.bytes == data("0a0178"))
+        // A client never sends back what it couldn't read: the shape is written empty.
+        #expect(hex(clip.serializedData()) == "0a00")
     }
 
     @Test func interfaceFieldsAreImplementedByEachImplementation() throws {
-        let ada: any Named.Implementation = Person(age: 36, name: "Ada")
+        let ada: any Named = Person(age: 36, name: "Ada")
         #expect(ada.name == "Ada")
-        try expectConforms(Goldens.NamedPerson, Greeting(who: ada.toNamed()))
-        #expect(try Greeting(serializedData: data(Goldens.NamedPerson)).who?.person?.name == "Ada")
+        try expectConforms(Goldens.NamedPerson, Greeting(who: ada))
+        #expect(try Greeting(serializedData: data(Goldens.NamedPerson)).who?.name == "Ada")
     }
 
     @Test func anInterfaceFieldSetOnTheInterfaceIsNotTheImplementation() throws {
         // Named { name: "x" } followed by its person extension: field 1 is the abstract `name`.
-        let named = try Named(serializedData: data("0a0178") + Named.person(Person(name: "Ada")).serializedData())
-        #expect(named.implementationNumber == ShapesExtensions.person.number)
-        #expect(named.person?.name == "Ada")
+        let greeting = Greeting(who: Person(name: "Ada")).serializedData()
+        let who = greeting.dropFirst(2)
+        let bytes = data("0a") + Data([UInt8(3 + who.count)]) + data("0a0178") + who
+        #expect(try Greeting(serializedData: bytes).who as? Person == Person(name: "Ada"))
     }
 
     @Test func scopedExtensionsImplementTwoInterfacesUnderOneName() throws {
-        let axes = Axes(horizontal: Centered().toHorizontal(), vertical: Vertical.center(Centered()))
-        try expectConforms(Goldens.Axes, axes)
-        #expect(axes.horizontal?.implementationNumber == UiExtensions.Horizontal.center.number)
+        try expectConforms(Goldens.Axes, Axes(horizontal: Centered(), vertical: Centered()))
         #expect(UiExtensions.Vertical.center.name == "protomorphic.conformance.ui.v1.Vertical.center")
-        #expect(try Axes(serializedData: data(Goldens.Axes)).vertical?.center == Centered())
+        #expect(try Axes(serializedData: data(Goldens.Axes)).vertical as? Centered == Centered())
     }
 
     @Test func abstractTypesAreBoundByEachImplementation() throws {
-        func input<F: Function.Implementation>(_ function: F) -> F.Input? { function.input }
+        func input<F: Function>(_ function: F) -> F.Input? { function.input }
         let square = Square(input: Square.Input(x: 3))
         #expect(input(square)?.x == 3)
-        try expectConforms(Goldens.SquareCall, Call(function: square.toFunction()))
+        try expectConforms(Goldens.SquareCall, Call(function: square))
         // A handler is typed by the implementation's own Input and Output.
         let run: (Square) -> Square.Output = { Square.Output(y: $0.input!.x * $0.input!.x) }
-        let decoded = try #require(try Call(serializedData: data(Goldens.SquareCall)).function?.square)
+        let decoded = try #require(try Call(serializedData: data(Goldens.SquareCall)).function as? Square)
         #expect(run(decoded).y == 9)
     }
 
@@ -256,11 +256,11 @@ struct ConformanceTests {
     }
 
     @Test func messageFieldsKeepValueSemantics() {
-        var outer = Greeting(who: Person(name: "a").toNamed())
+        var outer = Greeting(who: Person(name: "a"))
         let copy = outer
-        outer.who = Person(name: "b").toNamed()
-        #expect(copy.who?.person?.name == "a")
-        #expect(outer.who?.person?.name == "b")
+        outer.who = Person(name: "b")
+        #expect(copy.who?.name == "a")
+        #expect(outer.who?.name == "b")
     }
 
     @Test func malformedInputFailsToDecode() {
