@@ -104,24 +104,22 @@ class KotlinGenerator(private val schema: Schema) {
 
     private fun message(w: CodeWriter, context: FileContext, message: Descriptor, path: List<Int>) {
         if (message.options.mapEntry) return
+        if (schema.isInterface(message)) return interfaceType(w, context, message, path)
         val file = context.file
         val name = message.name
         val self = kotlinName(message)
-        val isInterface = schema.isInterface(message)
-        val abstract = if (isInterface) message.fields.map { Prop(it) } else emptyList()
-        val props = if (isInterface) emptyList() else message.fields.filter { it.realContainingOneof == null }.map { Prop(it) }
-        val oneofs = if (isInterface) emptyList() else message.realOneofs.map { Oneof(message, it) }
+        val props = message.fields.filter { it.realContainingOneof == null }.map { Prop(it) }
+        val oneofs = message.realOneofs.map { Oneof(message, it) }
         val implemented = context.implementations[message.fullName].orEmpty()
         val overridden = implemented.flatMap { ext -> ext.containingType.fields.map { it.name } }.toSet()
-        val abstractTypes = if (isInterface) message.nestedTypes.filterNot { it.options.mapEntry } else emptyList()
 
-        // Constructor parameters in declaration order; a oneof sits where its first field is.
-        val parameters: List<Any> = message.fields.mapNotNull { field ->
+        // Constructor parameters in field-number order, so reordering a .proto file's fields keeps
+        // the constructor; a oneof sits at its lowest-numbered field.
+        val parameters: List<Any> = message.fields.sortedBy { it.number }.mapNotNull { field ->
             val oneof = field.realContainingOneof
             when {
-                isInterface -> null
                 oneof == null -> props.first { it.field == field }
-                oneof.fields.first() == field -> oneofs.first { it.descriptor == oneof }
+                oneof.fields.minBy { it.number } == field -> oneofs.first { it.descriptor == oneof }
                 else -> null
             }
         }
@@ -144,47 +142,78 @@ class KotlinGenerator(private val schema: Schema) {
                 }
             }
         }
+        if (implemented.isNotEmpty()) w.line("  override val id: kotlin.String = ID,")
         w.line("  public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,")
         val supertypes = implemented.map { ext ->
-            val types = ext.containingType.nestedTypes.filterNot { it.options.mapEntry }
-            "${kotlinName(ext.containingType)}.Implementation" +
+            val types = abstractTypes(ext.containingType)
+            kotlinName(ext.containingType) +
                 if (types.isEmpty()) "" else types.joinToString(prefix = "<", postfix = ">") { "$self.${it.name}" }
         }.distinct()
         w.block(")" + if (supertypes.isEmpty()) "" else " : " + supertypes.joinToString()) {
-            implemented.distinctBy { it.containingType.fullName }.forEach { ext ->
-                val iface = kotlinName(ext.containingType)
-                w.line("override fun to${ext.containingType.name}(): $iface =")
-                w.line("  $iface(unknownFields = studio.dabble.protomorphic.ProtoExtensions.only(${context.extensionRef(ext)}, this))")
-                w.line()
-            }
-            if (isInterface) {
-                w.line("/** Implemented by each message declared as an implementation of [$name] in the same file as its extension. */")
-                val typeParameters = if (abstractTypes.isEmpty()) "" else abstractTypes.joinToString(prefix = "<", postfix = ">") { "${it.name} : kotlin.Any" }
-                w.block("public interface Implementation$typeParameters") {
-                    abstract.forEach { p ->
-                        w.kdoc(schema.comment(file, path + listOf(2, p.field.index)))
-                        deprecated(w, p.field.options.deprecated)
-                        val type = abstractTypes.fold(p.type) { t, abstractType -> t.replace(kotlinName(abstractType), abstractType.name) }
-                        w.line("public val ${p.property}: $type")
-                        w.line()
-                    }
-                    w.line("public fun to$name(): $self")
-                }
-                w.line()
-                val skipped = if (abstract.isEmpty()) "" else ", kotlin.collections.setOf(" + abstract.joinToString { it.field.number.toString() } + ")"
-                w.line("/** Field number of the implementation this value holds, or null when it holds none. */")
-                w.line("public val implementationNumber: kotlin.Int?")
-                w.line("  get() = studio.dabble.protomorphic.ProtoExtensions.firstNumber(unknownFields$skipped)")
-                w.line()
-            }
             oneofs.forEach { oneofType(w, file, path, self, it) }
             message.enumTypes.forEach { enum(w, context, it, path + listOf(4, it.index)) }
-            if (!isInterface) message.nestedTypes.forEach { message(w, context, it, path + listOf(3, it.index)) }
+            message.nestedTypes.forEach { message(w, context, it, path + listOf(3, it.index)) }
             w.line()
             w.block("public companion object") {
-                adapter(w, message, self, props, oneofs, isInterface)
+                if (implemented.isNotEmpty()) {
+                    w.line("public const val ID: kotlin.String = \"${message.fullName}\"")
+                    w.line()
+                }
+                adapter(w, message, self, props, oneofs)
             }
         }
+    }
+
+    /**
+     * An interface message is a Kotlin interface: its fields are abstract properties, its nested
+     * messages are type parameters bound by each implementation, and a nested `Unknown` holds an
+     * implementation the client has no adapter for.
+     */
+    private fun interfaceType(w: CodeWriter, context: FileContext, message: Descriptor, path: List<Int>) {
+        val file = context.file
+        val name = message.name
+        val self = kotlinName(message)
+        val abstract = message.fields.map { Prop(it) }
+        val types = abstractTypes(message)
+        fun bound(type: String, to: (Descriptor) -> String) = types.fold(type) { t, abstractType -> t.replace(kotlinName(abstractType), to(abstractType)) }
+        val parameters = if (types.isEmpty()) "" else types.joinToString(prefix = "<", postfix = ">") { "${it.name} : kotlin.Any" }
+        val anys = if (types.isEmpty()) "" else types.joinToString(prefix = "<", postfix = ">") { "kotlin.Any" }
+
+        w.line()
+        w.kdoc(schema.comment(file, path))
+        deprecated(w, message.options.deprecated)
+        w.block("public interface $name$parameters : studio.dabble.protomorphic.Implementation") {
+            abstract.forEach { p ->
+                w.kdoc(schema.comment(file, path + listOf(2, p.field.index)))
+                deprecated(w, p.field.options.deprecated)
+                w.line("public val ${p.property}: ${bound(p.type) { it.name }}")
+                w.line()
+            }
+            message.enumTypes.forEach { enum(w, context, it, path + listOf(4, it.index)) }
+            w.line("/** An implementation of [$name] this client has no adapter for, kept as its extension number and encoded bytes. */")
+            w.line("public data class Unknown(")
+            abstract.sortedBy { it.field.number }.forEach { p ->
+                w.line("  override val ${p.property}: ${bound(p.type) { "kotlin.Any" }} = ${p.default},")
+            }
+            w.line("  override val id: kotlin.String = \"\",")
+            w.line("  public val number: kotlin.Int,")
+            w.line("  public val bytes: okio.ByteString,")
+            w.line(") : $self$anys")
+            w.line()
+            w.block("public companion object") {
+                w.line("public val ADAPTER: studio.dabble.protomorphic.InterfaceAdapter<${interfaceType(message)}> =")
+                w.line("  studio.dabble.protomorphic.InterfaceAdapter(\"${message.fullName}\") { number, bytes -> $self.Unknown(number = number, bytes = bytes) }")
+            }
+        }
+    }
+
+    /** An interface's abstract types: its nested messages, which become type parameters. */
+    private fun abstractTypes(iface: Descriptor): List<Descriptor> = iface.nestedTypes.filterNot { it.options.mapEntry }
+
+    /** The type of a value of interface [iface], with a star for each abstract type. */
+    private fun interfaceType(iface: Descriptor): String {
+        val types = abstractTypes(iface)
+        return kotlinName(iface) + if (types.isEmpty()) "" else types.joinToString(prefix = "<", postfix = ">") { "*" }
     }
 
     private fun oneofType(w: CodeWriter, file: FileDescriptor, path: List<Int>, self: String, oneof: Oneof) {
@@ -198,7 +227,7 @@ class KotlinGenerator(private val schema: Schema) {
         w.line()
     }
 
-    private fun adapter(w: CodeWriter, message: Descriptor, self: String, props: List<Prop>, oneofs: List<Oneof>, isInterface: Boolean) {
+    private fun adapter(w: CodeWriter, message: Descriptor, self: String, props: List<Prop>, oneofs: List<Oneof>) {
         val ordered: List<Member> = (props + oneofs.flatMap { it.cases }).sortedBy { it.field.number }
         w.line("public val ADAPTER: studio.dabble.protomorphic.MessageAdapter<$self> = object : studio.dabble.protomorphic.MessageAdapter<$self>(")
         w.line("  com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, $self::class,")
@@ -209,7 +238,7 @@ class KotlinGenerator(private val schema: Schema) {
                 w.line("private val ${it.property.trim('`')}Adapter by lazy { ${it.collectionAdapter} }")
             }
             w.line()
-            val fields = if (isInterface) emptyList() else message.fields
+            val fields = message.fields
             w.line("override val fields: kotlin.collections.Map<kotlin.String, studio.dabble.protomorphic.ProtoField> by lazy {")
             w.line("  kotlin.collections.mapOf(")
             fields.forEach { f ->
@@ -296,7 +325,7 @@ class KotlinGenerator(private val schema: Schema) {
             w.line("  kotlin.collections.listOf(" + context.extensions.joinToString { context.extensionRef(it) } + ")")
             w.line("}")
         }
-        context.extensions.forEach { ext ->
+        context.extensions.filterNot { schema.isInterface(it.containingType) }.forEach { ext ->
             val extendee = kotlinName(ext.containingType)
             val value = valueType(ext)
             val property = extensionProperty(ext)
@@ -306,15 +335,9 @@ class KotlinGenerator(private val schema: Schema) {
             w.line("public val $extendee.$property: $value?")
             w.line("  get() = studio.dabble.protomorphic.ProtoExtensions.get(unknownFields, $ref)")
             w.line()
-            if (schema.isInterface(ext.containingType)) {
-                w.line("/** A [$extendee] holding [value] as its implementation. */")
-                w.line("public fun $extendee.Companion.$property(`value`: $value): $extendee =")
-                w.line("  $extendee(unknownFields = studio.dabble.protomorphic.ProtoExtensions.only($ref, `value`))")
-            } else {
-                w.line("/** This value with the [$property] extension set to [value]. */")
-                w.line("public fun $extendee.with${upperCamel(ext.name)}(`value`: $value): $extendee =")
-                w.line("  copy(unknownFields = studio.dabble.protomorphic.ProtoExtensions.set(unknownFields, $ref, `value`))")
-            }
+            w.line("/** This value with the [$property] extension set to [value]. */")
+            w.line("public fun $extendee.with${upperCamel(ext.name)}(`value`: $value): $extendee =")
+            w.line("  copy(unknownFields = studio.dabble.protomorphic.ProtoExtensions.set(unknownFields, $ref, `value`))")
         }
     }
 
@@ -512,7 +535,8 @@ class KotlinGenerator(private val schema: Schema) {
         Type.STRING -> "kotlin.String"
         Type.BYTES -> "okio.ByteString"
         Type.ENUM -> enumName(field.enumType)
-        Type.MESSAGE -> wellKnown[field.messageType.fullName]?.type ?: unsupportedGoogle(field) ?: kotlinName(field.messageType)
+        Type.MESSAGE -> wellKnown[field.messageType.fullName]?.type ?: unsupportedGoogle(field)
+            ?: if (schema.isInterface(field.messageType)) interfaceType(field.messageType) else kotlinName(field.messageType)
         Type.GROUP, null -> throw SchemaException("${field.fullName}: groups are not supported")
     }
 
