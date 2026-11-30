@@ -15,21 +15,23 @@ ProtoMorphic adds **interfaces**: open, typed polymorphism across libraries.
   library never imports its implementations and third parties add implementations without changing
   it. On the wire an implementation costs its field tag (2-3 bytes), not a type URL.
 - **Interface fields.** Fields declared on an interface are abstract, like a Kotlin interface's
-  properties: every implementation must declare them, and they become properties of the Kotlin
-  `Implementation` interface.
+  properties: every implementation must declare them, and they become the interface's properties.
 - **Abstract types.** Messages nested in an interface are abstract types, like type parameters:
   every implementation declares its own (e.g. `Input` and `Output`), and the Kotlin interface is
-  generic, `Action.Implementation<Input, Output>`.
+  generic, `Action<Input, Output>`.
 - **Scoped extensions.** One message can implement several interfaces under the same name with
   extensions declared inside a message (`Horizontal.center`, `Vertical.center`); their Kotlin
   `ProtoExtension`s live in a nested object per scope.
-- **Typed Kotlin Multiplatform code** on the Wire runtime (Android, iOS, JVM). Each interface gets a
-  Kotlin `Implementation` interface its implementations implement, typed factories and accessors,
-  and an `implementationNumber` for dispatch.
+- **Typed Kotlin Multiplatform code** on the Wire runtime (Android, iOS, JVM). Each interface is a
+  Kotlin interface its implementations implement directly, with its full proto name as `id`, so a
+  field of an interface type holds the implementation itself and code dispatches with `when (x) { is ... }`.
+  An implementation the client has no adapter for decodes as the interface's `Unknown`.
 - **Typed Swift code** on ProtoMorphic's own Swift runtime (iOS, macOS, tvOS, watchOS), with the
-  same shape: value-type structs, an `Implementation` protocol per interface (abstract types become
-  associated types), typed factories and accessors, and `implementationNumber`. The same protos
-  generate both, so a Kotlin and a Swift client agree on the wire.
+  same shape: value-type structs, a protocol per interface (abstract types become associated types)
+  that implementations conform to, and fields that hold `any Protocol`. The same protos generate
+  both, so a Kotlin and a Swift client agree on the wire.
+- **Registered implementations.** Decoding finds an implementation by its extension number in
+  `Implementations`; register each library's generated `<File>Extensions.all` at startup.
 - **Build-time rules.** Each library declares its extension-number range and dependencies with
   `option (protomorphic.library)`. The build fails on numbers outside a library's range, overlapping
   ranges, imports of undeclared libraries, or implementations missing an interface's fields or types.
@@ -56,19 +58,28 @@ extend ui.Shape { RoundedCornerShape rounded_corner = 1000; }
 ```
 
 ```kotlin
-val shape: Shape = RoundedCornerShape(radiusDp = 8f).toShape()   // or Shape.roundedCorner(...)
-shape.roundedCorner?.radiusDp                                   // 8f
-val impl: Shape.Implementation = RoundedCornerShape(testTag = "card")
-impl.testTag                                                    // "card"
-when (shape.implementationNumber) { ShapeExtensions.roundedCorner.number -> ... }
+Implementations.register(ShapeExtensions.all)                  // once, before decoding
+
+val shape: Shape = RoundedCornerShape(radiusDp = 8f, testTag = "card")
+shape.testTag                                                   // "card"
+shape.id                                                        // "foundation.RoundedCornerShape"
+when (shape) {
+    is RoundedCornerShape -> shape.radiusDp                     // 8f
+    is Shape.Unknown -> fallback(shape.number, shape.bytes)    // an implementation this client doesn't have
+    else -> ...
+}
 ```
 
 ```swift
-let shape: Ui_Shape = Foundation_RoundedCornerShape(radiusDp: 8).toShape()   // or .roundedCorner(...)
-shape.roundedCorner?.radiusDp                                               // 8
-let impl: any Ui_Shape.Implementation = Foundation_RoundedCornerShape(testTag: "card")
-impl.testTag                                                                // "card"
-switch shape.implementationNumber { case Foundation_ShapeExtensions.roundedCorner.number: ... }
+Implementations.register(Foundation_ShapeExtensions.all)       // once, before decoding
+
+let shape: any Ui_Shape = Foundation_RoundedCornerShape(radiusDp: 8, testTag: "card")
+shape.testTag                                                   // "card"
+switch shape {
+case let rounded as Foundation_RoundedCornerShape: rounded.radiusDp     // 8
+case let unknown as Ui_Shape_Unknown: fallback(unknown.number, unknown.bytes)
+default: ...
+}
 ```
 
 Swift has one namespace per module, so Swift types carry the file's `swift_prefix`, or else a
