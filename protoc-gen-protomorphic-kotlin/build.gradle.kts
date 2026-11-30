@@ -24,6 +24,9 @@ dependencies {
     implementation(projects.rules)
     testImplementation(testFixtures(projects.rules))
     testImplementation(libs.kotlin.test)
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 // The tests run the real protoc on small schemas (see the Protoc test fixture in :rules).
@@ -33,6 +36,7 @@ dependencies {
 }
 
 tasks.test {
+    useJUnitPlatform()
     val protocFiles: FileCollection = files(protoc)
     val options = rootProject.file("gradle-plugin/src/main/resources")
     inputs.files(protocFiles).withPropertyName("protoc")
