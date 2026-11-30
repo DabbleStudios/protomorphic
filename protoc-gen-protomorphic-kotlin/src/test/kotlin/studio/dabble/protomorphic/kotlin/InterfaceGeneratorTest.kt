@@ -8,7 +8,8 @@ import kotlin.test.assertEquals
 /**
  * Interfaces as Kotlin types. Each case is one proto file and the whole Kotlin file it should
  * generate: an interface message is a Kotlin interface, an implementation implements it with its
- * full proto name as `id`, and a field of an interface type holds the implementation itself.
+ * full proto name as `id`, a field of an interface type holds the implementation itself, and every
+ * field is a constructor parameter, proto fields in field-number order.
  */
 class InterfaceGeneratorTest {
 
@@ -67,17 +68,15 @@ class InterfaceGeneratorTest {
 
                       /** An implementation of [InterfaceExample] this client has no adapter for, kept as its extension number and encoded bytes. */
                       public data class Unknown(
+                        override val abstractField: kotlin.String? = null,
+                        override val id: kotlin.String = "",
                         public val number: kotlin.Int,
                         public val bytes: okio.ByteString,
-                      ) : test.interfaces.InterfaceExample {
-                        override val id: kotlin.String get() = ""
-
-                        override val abstractField: kotlin.String? get() = null
-                      }
+                      ) : test.interfaces.InterfaceExample
 
                       public companion object {
                         public val ADAPTER: studio.dabble.protomorphic.InterfaceAdapter<test.interfaces.InterfaceExample> =
-                          studio.dabble.protomorphic.InterfaceAdapter("test.interfaces.InterfaceExample") { number, bytes -> test.interfaces.InterfaceExample.Unknown(number, bytes) }
+                          studio.dabble.protomorphic.InterfaceAdapter("test.interfaces.InterfaceExample") { number, bytes -> test.interfaces.InterfaceExample.Unknown(number = number, bytes = bytes) }
                       }
                     }
                 """.trimIndent(),
@@ -108,17 +107,15 @@ class InterfaceGeneratorTest {
 
                       /** An implementation of [InterfaceWithGenericExample] this client has no adapter for, kept as its extension number and encoded bytes. */
                       public data class Unknown(
+                        override val first: kotlin.Any? = null,
+                        override val id: kotlin.String = "",
                         public val number: kotlin.Int,
                         public val bytes: okio.ByteString,
-                      ) : test.interfaces.InterfaceWithGenericExample<kotlin.Any> {
-                        override val id: kotlin.String get() = ""
-
-                        override val first: kotlin.Any? get() = null
-                      }
+                      ) : test.interfaces.InterfaceWithGenericExample<kotlin.Any>
 
                       public companion object {
                         public val ADAPTER: studio.dabble.protomorphic.InterfaceAdapter<test.interfaces.InterfaceWithGenericExample<*>> =
-                          studio.dabble.protomorphic.InterfaceAdapter("test.interfaces.InterfaceWithGenericExample") { number, bytes -> test.interfaces.InterfaceWithGenericExample.Unknown(number, bytes) }
+                          studio.dabble.protomorphic.InterfaceAdapter("test.interfaces.InterfaceWithGenericExample") { number, bytes -> test.interfaces.InterfaceWithGenericExample.Unknown(number = number, bytes = bytes) }
                       }
                     }
                 """.trimIndent(),
@@ -153,17 +150,15 @@ class InterfaceGeneratorTest {
 
                       /** An implementation of [InterfaceWithGenericsExample] this client has no adapter for, kept as its extension number and encoded bytes. */
                       public data class Unknown(
+                        override val first: kotlin.Any? = null,
+                        override val id: kotlin.String = "",
                         public val number: kotlin.Int,
                         public val bytes: okio.ByteString,
-                      ) : test.interfaces.InterfaceWithGenericsExample<kotlin.Any, kotlin.Any, kotlin.Any, kotlin.Any, kotlin.Any> {
-                        override val id: kotlin.String get() = ""
-
-                        override val first: kotlin.Any? get() = null
-                      }
+                      ) : test.interfaces.InterfaceWithGenericsExample<kotlin.Any, kotlin.Any, kotlin.Any, kotlin.Any, kotlin.Any>
 
                       public companion object {
                         public val ADAPTER: studio.dabble.protomorphic.InterfaceAdapter<test.interfaces.InterfaceWithGenericsExample<*, *, *, *, *>> =
-                          studio.dabble.protomorphic.InterfaceAdapter("test.interfaces.InterfaceWithGenericsExample") { number, bytes -> test.interfaces.InterfaceWithGenericsExample.Unknown(number, bytes) }
+                          studio.dabble.protomorphic.InterfaceAdapter("test.interfaces.InterfaceWithGenericsExample") { number, bytes -> test.interfaces.InterfaceWithGenericsExample.Unknown(number = number, bytes = bytes) }
                       }
                     }
                 """.trimIndent(),
@@ -190,9 +185,9 @@ class InterfaceGeneratorTest {
 
                     public data class ImplementationExample(
                       override val abstractField: kotlin.String? = null,
+                      override val id: kotlin.String = ID,
                       public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
                     ) : test.interfaces.InterfaceExample {
-                      override val id: kotlin.String get() = ID
 
                       public companion object {
                         public const val ID: kotlin.String = "test.implementations.ImplementationExample"
@@ -282,9 +277,9 @@ class InterfaceGeneratorTest {
 
                     public data class ImplementationWithGenericsExample(
                       override val first: test.implementations.ImplementationWithGenericsExample.First? = null,
+                      override val id: kotlin.String = ID,
                       public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
                     ) : test.interfaces.InterfaceWithGenericsExample<test.implementations.ImplementationWithGenericsExample.First, test.implementations.ImplementationWithGenericsExample.Second, test.implementations.ImplementationWithGenericsExample.Third, test.implementations.ImplementationWithGenericsExample.Fourth, test.implementations.ImplementationWithGenericsExample.Fifth> {
-                      override val id: kotlin.String get() = ID
 
                       public data class First(
                         public val `value`: kotlin.String? = null,
@@ -631,6 +626,88 @@ class InterfaceGeneratorTest {
                           }
 
                           override fun redact(`value`: test.implementations.InterfaceFieldsExample): test.implementations.InterfaceFieldsExample = value
+                        }
+                      }
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given fields declared out of number order, then the constructor lists them by field number",
+                proto = """
+                    edition = "2023";
+                    package test.messages;
+                    import "protomorphic/options.proto";
+                    option (protomorphic.library) = { name: "messages" extension_start: 1 extension_end: 999 };
+                    message FieldOrderExample {
+                      string third = 3;
+                      string first = 1;
+                      string second = 2;
+                    }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-kotlin. Do not edit.
+                    // Source: case.proto
+                    @file:Suppress("RedundantVisibilityModifier", "unused", "RemoveRedundantQualifierName")
+
+                    package test.messages
+
+                    public data class FieldOrderExample(
+                      public val first: kotlin.String? = null,
+                      public val second: kotlin.String? = null,
+                      public val third: kotlin.String? = null,
+                      public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
+                    ) {
+
+                      public companion object {
+                        public val ADAPTER: studio.dabble.protomorphic.MessageAdapter<test.messages.FieldOrderExample> = object : studio.dabble.protomorphic.MessageAdapter<test.messages.FieldOrderExample>(
+                          com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, test.messages.FieldOrderExample::class,
+                          "type.googleapis.com/test.messages.FieldOrderExample", com.squareup.wire.Syntax.PROTO_3, test.messages.FieldOrderExample(), "case.proto",
+                        ) {
+
+                          override val fields: kotlin.collections.Map<kotlin.String, studio.dabble.protomorphic.ProtoField> by lazy {
+                            kotlin.collections.mapOf(
+                              "third" to studio.dabble.protomorphic.ProtoField(3, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED),
+                              "first" to studio.dabble.protomorphic.ProtoField(1, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED),
+                              "second" to studio.dabble.protomorphic.ProtoField(2, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED),
+                            )
+                          }
+
+                          override fun encodedSize(`value`: test.messages.FieldOrderExample): kotlin.Int {
+                            var size = value.unknownFields.size
+                            size += com.squareup.wire.ProtoAdapter.STRING.encodedSizeWithTag(1, value.first)
+                            size += com.squareup.wire.ProtoAdapter.STRING.encodedSizeWithTag(2, value.second)
+                            size += com.squareup.wire.ProtoAdapter.STRING.encodedSizeWithTag(3, value.third)
+                            return size
+                          }
+
+                          override fun encode(writer: com.squareup.wire.ProtoWriter, `value`: test.messages.FieldOrderExample) {
+                            com.squareup.wire.ProtoAdapter.STRING.encodeWithTag(writer, 1, value.first)
+                            com.squareup.wire.ProtoAdapter.STRING.encodeWithTag(writer, 2, value.second)
+                            com.squareup.wire.ProtoAdapter.STRING.encodeWithTag(writer, 3, value.third)
+                            writer.writeBytes(value.unknownFields)
+                          }
+
+                          override fun decode(reader: com.squareup.wire.ProtoReader): test.messages.FieldOrderExample {
+                            var v_third: kotlin.String? = null
+                            var v_first: kotlin.String? = null
+                            var v_second: kotlin.String? = null
+                            val unknownFields = reader.forEachTag { tag ->
+                              when (tag) {
+                                1 -> v_first = com.squareup.wire.ProtoAdapter.STRING.decode(reader)
+                                2 -> v_second = com.squareup.wire.ProtoAdapter.STRING.decode(reader)
+                                3 -> v_third = com.squareup.wire.ProtoAdapter.STRING.decode(reader)
+                                else -> reader.readUnknownField(tag)
+                              }
+                            }
+                            return test.messages.FieldOrderExample(
+                              third = v_third,
+                              first = v_first,
+                              second = v_second,
+                              unknownFields = unknownFields,
+                            )
+                          }
+
+                          override fun redact(`value`: test.messages.FieldOrderExample): test.messages.FieldOrderExample = value
                         }
                       }
                     }
