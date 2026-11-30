@@ -468,12 +468,18 @@ class SwiftGenerator(private val schema: Schema) {
                     )
                 }
                 Kind.REPEATED ->
-                    if (field.isPacked) {
+                    if (element.implementation != null) {
+                        w.line("for value in $property { writer.writeImplementation(field: $number, of: \"${element.implementation}\", value) }")
+                    } else if (field.isPacked) {
                         w.line("writer.writePacked(field: $number, $property) { $0.${element.write}($1) }")
                     } else {
                         w.line("for value in $property { writer.${element.write}(field: $number, value) }")
                     }
-                Kind.NULLABLE -> w.line("if let value = $property { writer.${element.write}(field: $number, value) }")
+                Kind.NULLABLE -> if (element.implementation != null) {
+                    w.line("if let value = $property { writer.writeImplementation(field: $number, of: \"${element.implementation}\", value) }")
+                } else {
+                    w.line("if let value = $property { writer.${element.write}(field: $number, value) }")
+                }
                 Kind.IMPLICIT -> w.line("if ${nonDefault(field, property)} { writer.${element.write}(field: $number, $property) }")
             }
         }

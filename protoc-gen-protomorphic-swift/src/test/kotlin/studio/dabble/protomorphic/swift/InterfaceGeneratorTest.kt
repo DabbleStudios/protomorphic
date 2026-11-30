@@ -526,9 +526,9 @@ class InterfaceGeneratorTest {
                         }
 
                         public func encode(to writer: inout ProtoMorphic.ProtoWriter) {
-                            if let value = interfaceField { writer.writeImplementation(field: 1, value) }
-                            for value in interfaceList { writer.writeImplementation(field: 2, value) }
-                            if let value = genericInterfaceField { writer.writeImplementation(field: 3, value) }
+                            if let value = interfaceField { writer.writeImplementation(field: 1, of: "test.interfaces.InterfaceExample", value) }
+                            for value in interfaceList { writer.writeImplementation(field: 2, of: "test.interfaces.InterfaceExample", value) }
+                            if let value = genericInterfaceField { writer.writeImplementation(field: 3, of: "test.interfaces.InterfaceWithGenericsExample", value) }
                             writer.writeRaw(unknownFields)
                         }
 
