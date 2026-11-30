@@ -1,5 +1,6 @@
 package studio.dabble.protomorphic.conformance
 
+import studio.dabble.protomorphic.Implementations
 import studio.dabble.protomorphic.NullValue
 import studio.dabble.protomorphic.ProtoFields
 import studio.dabble.protomorphic.conformance.foundation.v1.CircleShape
@@ -8,11 +9,7 @@ import studio.dabble.protomorphic.conformance.foundation.v1.Person
 import studio.dabble.protomorphic.conformance.foundation.v1.RoundedCornerShape
 import studio.dabble.protomorphic.conformance.foundation.v1.ShapesExtensions
 import studio.dabble.protomorphic.conformance.foundation.v1.Square
-import studio.dabble.protomorphic.conformance.foundation.v1.circle
 import studio.dabble.protomorphic.conformance.foundation.v1.label
-import studio.dabble.protomorphic.conformance.foundation.v1.person
-import studio.dabble.protomorphic.conformance.foundation.v1.roundedCorner
-import studio.dabble.protomorphic.conformance.foundation.v1.square
 import studio.dabble.protomorphic.conformance.foundation.v1.withLabel
 import studio.dabble.protomorphic.conformance.ui.v1.Axes
 import studio.dabble.protomorphic.conformance.ui.v1.Call
@@ -27,8 +24,6 @@ import studio.dabble.protomorphic.conformance.ui.v1.Shape
 import studio.dabble.protomorphic.conformance.ui.v1.Tagged
 import studio.dabble.protomorphic.conformance.ui.v1.UiExtensions
 import studio.dabble.protomorphic.conformance.ui.v1.Vertical
-import studio.dabble.protomorphic.conformance.ui.v1.center
-import studio.dabble.protomorphic.conformance.ui.v1.rectangle
 import studio.dabble.protomorphic.conformance.v1.Collections
 import studio.dabble.protomorphic.conformance.v1.Color
 import studio.dabble.protomorphic.conformance.v1.ExplicitPresence
@@ -57,6 +52,10 @@ import okio.ByteString.Companion.encodeUtf8
  * on every target.
  */
 class ConformanceTest {
+
+    init {
+        Implementations.register(ShapesExtensions.all + UiExtensions.all)
+    }
 
     /** [value] encodes to [golden], and [golden] decodes back to [value]. */
     private fun <T : Any> assertConforms(golden: String, value: T, adapter: ProtoAdapter<T>) {
@@ -235,71 +234,61 @@ class ConformanceTest {
 
     @Test
     fun interfaceImplementedByAnotherLibrary() {
-        val viaFactory = ClipModifier(shape = Shape.roundedCorner(RoundedCornerShape(radiusDp = 8f)))
-        val viaImplementation = ClipModifier(shape = RoundedCornerShape(radiusDp = 8f).toShape())
-        assertEquals(viaFactory, viaImplementation)
-        assertConforms(Goldens.ClipRounded, viaFactory, ClipModifier.ADAPTER)
+        assertConforms(Goldens.ClipRounded, ClipModifier(shape = RoundedCornerShape(radiusDp = 8f)), ClipModifier.ADAPTER)
 
-        val shape = ClipModifier.ADAPTER.decode(Goldens.ClipRounded.decodeHex()).shape!!
-        assertEquals(8f, shape.roundedCorner?.radiusDp)
-        assertNull(shape.circle)
-        assertNull(shape.rectangle)
-        assertEquals(ShapesExtensions.roundedCorner.number, shape.implementationNumber)
+        val shape = ClipModifier.ADAPTER.decode(Goldens.ClipRounded.decodeHex()).shape
+        assertEquals(RoundedCornerShape(radiusDp = 8f), shape)
+        assertEquals("protomorphic.conformance.foundation.v1.RoundedCornerShape", shape?.id)
     }
 
     @Test
     fun interfaceImplementedByItsOwnLibrary() =
-        assertConforms(Goldens.ClipRectangle, ClipModifier(shape = Shape.rectangle(RectangleShape())), ClipModifier.ADAPTER)
+        assertConforms(Goldens.ClipRectangle, ClipModifier(shape = RectangleShape()), ClipModifier.ADAPTER)
 
     @Test
-    fun anInterfaceHoldsOneImplementation() {
-        val implementation: Shape.Implementation = CircleShape()
-        val shape = implementation.toShape()
-        assertEquals(CircleShape(), shape.circle)
-        assertNull(shape.roundedCorner)
-        assertEquals(1001, shape.implementationNumber)
-        assertNull(Shape().implementationNumber)
+    fun anUnregisteredImplementationDecodesAsUnknown() {
+        // A Shape holding extension 1999, which no library registers: { 1999: { 1: "x" } }.
+        val bytes = "fa7c030a0178".decodeHex()
+        val shape = Shape.ADAPTER.decode(bytes)
+        assertEquals(Shape.Unknown(number = 1999, bytes = "0a0178".decodeHex()), shape)
+        assertEquals(0, Shape.ADAPTER.encodeByteString(shape).size, "a client never sends back what it couldn't read")
     }
 
     @Test
     fun interfaceFieldsAreImplementedByEachImplementation() {
-        val ada: Named.Implementation = Person(age = 36, name = "Ada")
+        val ada: Named = Person(age = 36, name = "Ada")
         assertEquals("Ada", ada.name)
-        assertConforms(Goldens.NamedPerson, Greeting(who = ada.toNamed()), Greeting.ADAPTER)
-        assertEquals("Ada", Greeting.ADAPTER.decode(Goldens.NamedPerson.decodeHex()).who?.person?.name)
+        assertConforms(Goldens.NamedPerson, Greeting(who = ada), Greeting.ADAPTER)
+        assertEquals("Ada", Greeting.ADAPTER.decode(Goldens.NamedPerson.decodeHex()).who?.name)
     }
 
     @Test
     fun anInterfaceFieldSetOnTheInterfaceIsNotTheImplementation() {
         // Named { name: "x" } followed by its person extension: field 1 is the abstract `name`.
-        val bytes = okio.Buffer().write("0a0178".decodeHex()).write(Named.ADAPTER.encodeByteString(Named.person(Person(name = "Ada"))))
-        val named = Named.ADAPTER.decode(bytes.readByteString())
-        assertEquals(ShapesExtensions.person.number, named.implementationNumber)
-        assertEquals("Ada", named.person?.name)
+        val bytes = okio.Buffer().write("0a0178".decodeHex()).write(Named.ADAPTER.encodeByteString(Person(name = "Ada")))
+        assertEquals(Person(name = "Ada"), Named.ADAPTER.decode(bytes.readByteString()))
     }
 
     @Test
     fun scopedExtensionsImplementTwoInterfacesUnderOneName() {
-        val axes = Axes(horizontal = Centered().toHorizontal(), vertical = Vertical.center(Centered()))
-        assertConforms(Goldens.Axes, axes, Axes.ADAPTER)
-        assertEquals(UiExtensions.Horizontal.center.number, axes.horizontal?.implementationNumber)
+        assertConforms(Goldens.Axes, Axes(horizontal = Centered(), vertical = Centered()), Axes.ADAPTER)
         assertEquals("protomorphic.conformance.ui.v1.Vertical.center", UiExtensions.Vertical.center.name)
-        assertEquals(Centered(), Axes.ADAPTER.decode(Goldens.Axes.decodeHex()).vertical?.center)
+        assertEquals(Centered(), Axes.ADAPTER.decode(Goldens.Axes.decodeHex()).vertical)
     }
 
     @Test
     fun abstractTypesAreBoundByEachImplementation() {
-        val square: Function.Implementation<Square.Input, Square.Output> = Square(input = Square.Input(x = 3))
+        val square: Function<Square.Input, Square.Output> = Square(input = Square.Input(x = 3))
         assertEquals(3, square.input?.x)
-        assertConforms(Goldens.SquareCall, Call(function = square.toFunction()), Call.ADAPTER)
+        assertConforms(Goldens.SquareCall, Call(function = square), Call.ADAPTER)
         // A handler is typed by the implementation's own Input and Output.
         val run: (Square) -> Square.Output = { Square.Output(y = it.input!!.x * it.input.x) }
-        assertEquals(9, run(Call.ADAPTER.decode(Goldens.SquareCall.decodeHex()).function!!.square!!).y)
+        assertEquals(9, run(Call.ADAPTER.decode(Goldens.SquareCall.decodeHex()).function as Square).y)
     }
 
     @Test
     fun fieldsAreReadAndWrittenByPath() {
-        val call = Call.ADAPTER.encodeByteString(Call(function = Square(input = Square.Input(x = 3)).toFunction()))
+        val call = Call.ADAPTER.encodeByteString(Call(function = Square(input = Square.Input(x = 3))))
         // Square's input.x, through the Function wrapper's extension bytes.
         val square = Square.ADAPTER.encodeByteString(Square(input = Square.Input(x = 3)))
         val x = ProtoFields.read(square, Square.ADAPTER, listOf("input", "x"))!!
