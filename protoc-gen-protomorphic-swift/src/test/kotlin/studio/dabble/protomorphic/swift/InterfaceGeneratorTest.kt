@@ -531,6 +531,10 @@ class InterfaceGeneratorTest {
                             if let value = genericInterfaceField { writer.writeImplementation(field: 3, value) }
                             writer.writeRaw(unknownFields)
                         }
+
+                        public static func == (lhs: Self, rhs: Self) -> Swift.Bool { lhs.serializedData() == rhs.serializedData() }
+
+                        public func hash(into hasher: inout Swift.Hasher) { hasher.combine(serializedData()) }
                     }
                 """.trimIndent(),
             ),

@@ -267,6 +267,13 @@ class SwiftGenerator(private val schema: Schema) {
             ordered.forEach { m -> m.encode(w) }
             w.line("writer.writeRaw(unknownFields)")
         }
+        // An existential (any Protocol) isn't Hashable, so Swift can't synthesize these.
+        if (fields.any { it.type == Type.MESSAGE && schema.isInterface(it.messageType) }) {
+            w.line()
+            w.line("public static func == (lhs: Self, rhs: Self) -> Swift.Bool { lhs.serializedData() == rhs.serializedData() }")
+            w.line()
+            w.line("public func hash(into hasher: inout Swift.Hasher) { hasher.combine(serializedData()) }")
+        }
     }
 
     // ----- Extensions ---------------------------------------------------------------------------
