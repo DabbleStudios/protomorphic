@@ -1,24 +1,22 @@
 package studio.dabble.protomorphic.swift
 
-import com.google.protobuf.compiler.PluginProtos.CodeGeneratorResponse
+import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.TestFactory
 import studio.dabble.protomorphic.rules.Protoc
-import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 /**
- * Interfaces as Swift types: an interface message is a protocol, an implementation is a struct
- * conforming to it with its full proto name as `static id`, and a field of an interface type holds
- * the implementation itself as an existential (`any Protocol`). Abstract types are associated
- * types, since a Swift protocol can't take generic parameters.
+ * Interfaces as Swift types. Each case is one proto file and the whole Swift file it should generate:
+ * an interface message is a protocol, an implementation conforms to it with its full proto name as
+ * `static id`, and a field of an interface type holds the implementation as `any Protocol`.
  */
 class InterfaceGeneratorTest {
 
-    private val ui = "ui/ui.proto" to Protoc.file(
-        "test.ui",
-        """
-        ${Protoc.library("ui", 1, 999)}
+    private val ui = "ui/ui.proto" to """
+        edition = "2023";
+        package test.ui;
+        import "protomorphic/options.proto";
+        option (protomorphic.library) = { name: "ui" extension_start: 1 extension_end: 999 };
         message Component {
           option (protomorphic.interface) = true;
           string test_tag = 1;
@@ -31,108 +29,383 @@ class InterfaceGeneratorTest {
           Input input = 1;
           extensions 100 to max;
         }
-        """,
-    )
+    """.trimIndent()
 
-    private val layout = "foundation/layout.proto" to Protoc.file(
-        "test.foundation",
-        """
-        ${Protoc.library("foundation", 1000, 1999, "ui")}
-        message Row {
-          string test_tag = 1;
-          repeated test.ui.Component children = 2;
-          test.ui.Action on_click = 3;
-        }
-        extend test.ui.Component { Row row = 1000; }
-        """,
-        "ui/ui.proto",
-    )
-
-    private val navigation = "navigation/navigation.proto" to Protoc.file(
-        "test.navigation",
-        """
-        ${Protoc.library("navigation", 3000, 3999, "ui")}
-        message Push {
-          message Input {
-            string destination = 1;
-            test.ui.Action on_error = 2;
-          }
-          message Output {}
-          Input input = 1;
-        }
-        extend test.ui.Action { Push push = 3000; }
-        message NavigationStack {
-          string test_tag = 1;
-          repeated test.ui.Component destinations = 2;
-        }
-        extend test.ui.Component { NavigationStack navigation_stack = 3001; }
-        """,
-        "ui/ui.proto",
-    )
-
-    private fun CodeGeneratorResponse.file(name: String): String {
-        assertEquals("", error)
-        return fileList.single { it.name == name }.content
-    }
-
-    @Test
-    fun interfaceIsAProtocol() {
-        val ui = generate(Protoc.request(mapOf(ui))).file("ui_ui.swift")
-        assertTrue("public protocol Test_Ui_Component: ProtoMorphic.Implementation {" in ui, ui)
-        assertTrue("var testTag: Swift.String? { get }" in ui, ui)
-        assertFalse("public struct Test_Ui_Component" in ui, "an interface has no wrapper struct")
-        assertFalse("implementationNumber" in ui, ui)
-    }
-
-    @Test
-    fun abstractTypesAreAssociatedTypes() {
-        val ui = generate(Protoc.request(mapOf(ui))).file("ui_ui.swift")
-        assertTrue("public protocol Test_Ui_Action: ProtoMorphic.Implementation {" in ui, ui)
-        assertTrue("associatedtype Input: ProtoMorphic.ProtoMessage" in ui, ui)
-        assertTrue("associatedtype Output: ProtoMorphic.ProtoMessage" in ui, ui)
-        assertTrue("var input: Input? { get }" in ui, ui)
-        assertFalse("public struct Input" in ui, "abstract types are not generated")
-    }
-
-    @Test
-    fun implementationConformsWithItsFullNameAsId() {
-        val layout = generate(Protoc.request(mapOf(ui, layout))).file("foundation_layout.swift")
-        assertTrue("public struct Test_Foundation_Row: ProtoMorphic.ProtoMessage, Test_Ui_Component {" in layout, layout)
-        assertTrue("public static let id = \"test.foundation.Row\"" in layout, layout)
-        assertFalse("func toComponent()" in layout, "an implementation is already a Component")
-    }
-
-    @Test
-    fun implementationBindsTheAbstractTypesToItsOwn() {
-        val navigation = generate(Protoc.request(mapOf(ui, navigation))).file("navigation_navigation.swift")
-        assertTrue("public struct Test_Navigation_Push: ProtoMorphic.ProtoMessage, Test_Ui_Action {" in navigation, navigation)
-        assertTrue("public struct Input: ProtoMorphic.ProtoMessage {" in navigation, navigation)
-        assertTrue("public var input: Input?" in navigation, navigation)
-        assertTrue("public static let id = \"test.navigation.Push\"" in navigation, navigation)
-    }
-
-    @Test
-    fun interfaceFieldsHoldImplementations() {
-        val response = generate(Protoc.request(mapOf(ui, layout, navigation)))
-        val layout = response.file("foundation_layout.swift")
-        assertTrue("public var children: [any Test_Ui_Component]" in layout, layout)
-        assertTrue("public var onClick: (any Test_Ui_Action)?" in layout, layout)
-        val navigation = response.file("navigation_navigation.swift")
-        assertTrue("public var onError: (any Test_Ui_Action)?" in navigation, navigation)
-        assertTrue("public var destinations: [any Test_Ui_Component]" in navigation, navigation)
-    }
-
-    @Test
-    fun eachFileListsTheImplementationsItAdds() {
-        val navigation = generate(Protoc.request(mapOf(ui, navigation))).file("navigation_navigation.swift")
-        assertTrue("public enum Test_Navigation_NavigationImplementations {" in navigation, navigation)
-        assertTrue(
-            "ProtoMorphic.ImplementationAdapter(interfaceName: \"test.ui.Action\", id: Test_Navigation_Push.id, number: 3000, type: Test_Navigation_Push.self)" in navigation,
-            navigation,
+    @TestFactory
+    fun interfacesAndImplementations(): List<DynamicTest> {
+        data class Args(
+            val name: String,
+            val proto: String,
+            val expected: String,
         )
-        assertTrue(
-            "ProtoMorphic.ImplementationAdapter(interfaceName: \"test.ui.Component\", id: Test_Navigation_NavigationStack.id, number: 3001, type: Test_Navigation_NavigationStack.self)" in navigation,
-            navigation,
-        )
+        return listOf(
+            Args(
+                name = "given an interface, then it is an interface with an Unknown implementation and an InterfaceAdapter",
+                proto = """
+                    edition = "2023";
+                    package test.ui;
+                    import "protomorphic/options.proto";
+                    option (protomorphic.library) = { name: "ui" extension_start: 1 extension_end: 999 };
+                    message Component {
+                      option (protomorphic.interface) = true;
+                      string test_tag = 1;
+                      extensions 100 to max;
+                    }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-swift. Do not edit.
+                    // Source: case.proto
+
+                    import Foundation
+                    import ProtoMorphic
+
+                    public protocol Test_Ui_Component: ProtoMorphic.Implementation {
+                        var testTag: Swift.String? { get }
+                    }
+
+                    /// An implementation of `Component` this client has no adapter for, kept as its extension number and encoded bytes.
+                    public struct Test_Ui_Component_Unknown: Test_Ui_Component {
+                        public static let id = ""
+
+                        public var number: Swift.Int
+
+                        public var bytes: Foundation.Data
+
+                        public init(number: Swift.Int, bytes: Foundation.Data) {
+                            self.number = number
+                            self.bytes = bytes
+                        }
+
+                        public var testTag: Swift.String? { nil }
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given an interface with abstract types, then they are its type parameters",
+                proto = """
+                    edition = "2023";
+                    package test.ui;
+                    import "protomorphic/options.proto";
+                    option (protomorphic.library) = { name: "ui" extension_start: 1 extension_end: 999 };
+                    message Action {
+                      option (protomorphic.interface) = true;
+                      message Input {}
+                      message Output {}
+                      Input input = 1;
+                      extensions 100 to max;
+                    }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-swift. Do not edit.
+                    // Source: case.proto
+
+                    import Foundation
+                    import ProtoMorphic
+
+                    public protocol Test_Ui_Action: ProtoMorphic.Implementation {
+                        associatedtype Input: ProtoMorphic.ProtoMessage
+                        associatedtype Output: ProtoMorphic.ProtoMessage
+                        var input: Input? { get }
+                    }
+
+                    /// An implementation of `Action` this client has no adapter for, kept as its extension number and encoded bytes.
+                    public struct Test_Ui_Action_Unknown: Test_Ui_Action {
+                        public static let id = ""
+
+                        public typealias Input = ProtoMorphic.UnknownMessage
+
+                        public typealias Output = ProtoMorphic.UnknownMessage
+
+                        public var number: Swift.Int
+
+                        public var bytes: Foundation.Data
+
+                        public init(number: Swift.Int, bytes: Foundation.Data) {
+                            self.number = number
+                            self.bytes = bytes
+                        }
+
+                        public var input: ProtoMorphic.UnknownMessage? { nil }
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given an implementation, then it implements the interface with its full proto name as its id",
+                proto = """
+                    edition = "2023";
+                    package test.foundation;
+                    import "protomorphic/options.proto";
+                    import "ui/ui.proto";
+                    option (protomorphic.library) = { name: "foundation" extension_start: 1000 extension_end: 1999 dependencies: "ui" };
+                    message Row {
+                      string test_tag = 1;
+                    }
+                    extend test.ui.Component { Row row = 1000; }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-swift. Do not edit.
+                    // Source: case.proto
+
+                    import Foundation
+                    import ProtoMorphic
+
+                    public struct Test_Foundation_Row: ProtoMorphic.ProtoMessage, Test_Ui_Component {
+                        public static let protoMessageName = "test.foundation.Row"
+
+                        public static let id = "test.foundation.Row"
+
+                        public var testTag: Swift.String? = nil
+
+                        public var unknownFields = Foundation.Data()
+
+                        public init() {}
+
+                        public init(testTag: Swift.String? = nil, unknownFields: Foundation.Data = Foundation.Data()) {
+                            self.testTag = testTag
+                            self.unknownFields = unknownFields
+                        }
+
+                        public static let protoFields: [Swift.String: ProtoMorphic.ProtoField] = [
+                            "test_tag": ProtoMorphic.ProtoField(1, .lengthDelimited),
+                        ]
+
+                        public init(protoReader reader: inout ProtoMorphic.ProtoReader) throws {
+                            var unknown: [Swift.UInt8] = []
+                            while let number = try reader.nextField() {
+                                switch number {
+                                case 1 where reader.wireType == .lengthDelimited: testTag = try reader.readString()
+                                default: try reader.skipField(into: &unknown)
+                                }
+                            }
+                            unknownFields = Foundation.Data(unknown)
+                        }
+
+                        public func encode(to writer: inout ProtoMorphic.ProtoWriter) {
+                            if let value = testTag { writer.writeString(field: 1, value) }
+                            writer.writeRaw(unknownFields)
+                        }
+                    }
+
+                    /// The extensions declared in case.proto.
+                    public enum Test_Foundation_CaseExtensions {
+                        /// Extension 1000 of `test.ui.Component`.
+                        public static let row = ProtoMorphic.ProtoExtension<Test_Foundation_Row>(extendee: "test.ui.Component", number: 1000, name: "test.foundation.row", codec: ProtoMorphic.ProtoCodecs.message(Test_Foundation_Row.self))
+
+                        /// Every extension in this file.
+                        public static let all: [any ProtoMorphic.AnyProtoExtension] = [Test_Foundation_CaseExtensions.row]
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given an implementation of an interface with abstract types, then it binds them to its own Input and Output",
+                proto = """
+                    edition = "2023";
+                    package test.navigation;
+                    import "protomorphic/options.proto";
+                    import "ui/ui.proto";
+                    option (protomorphic.library) = { name: "navigation" extension_start: 3000 extension_end: 3999 dependencies: "ui" };
+                    message Push {
+                      message Input {
+                        string destination = 1;
+                      }
+                      message Output {}
+                      Input input = 1;
+                    }
+                    extend test.ui.Action { Push push = 3000; }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-swift. Do not edit.
+                    // Source: case.proto
+
+                    import Foundation
+                    import ProtoMorphic
+
+                    public struct Test_Navigation_Push: ProtoMorphic.ProtoMessage, Test_Ui_Action {
+                        public static let protoMessageName = "test.navigation.Push"
+
+                        public static let id = "test.navigation.Push"
+
+                        public var input: Test_Navigation_Push.Input? {
+                            get { _inputBox?.value }
+                            set { _inputBox = newValue.map(ProtoMorphic.ProtoBox.init) }
+                        }
+                        private var _inputBox: ProtoMorphic.ProtoBox<Test_Navigation_Push.Input>? = nil
+
+                        public var unknownFields = Foundation.Data()
+
+                        public init() {}
+
+                        public init(input: Test_Navigation_Push.Input? = nil, unknownFields: Foundation.Data = Foundation.Data()) {
+                            self.input = input
+                            self.unknownFields = unknownFields
+                        }
+
+                        public struct Input: ProtoMorphic.ProtoMessage {
+                            public static let protoMessageName = "test.navigation.Push.Input"
+
+                            public var destination: Swift.String? = nil
+
+                            public var unknownFields = Foundation.Data()
+
+                            public init() {}
+
+                            public init(destination: Swift.String? = nil, unknownFields: Foundation.Data = Foundation.Data()) {
+                                self.destination = destination
+                                self.unknownFields = unknownFields
+                            }
+
+                            public static let protoFields: [Swift.String: ProtoMorphic.ProtoField] = [
+                                "destination": ProtoMorphic.ProtoField(1, .lengthDelimited),
+                            ]
+
+                            public init(protoReader reader: inout ProtoMorphic.ProtoReader) throws {
+                                var unknown: [Swift.UInt8] = []
+                                while let number = try reader.nextField() {
+                                    switch number {
+                                    case 1 where reader.wireType == .lengthDelimited: destination = try reader.readString()
+                                    default: try reader.skipField(into: &unknown)
+                                    }
+                                }
+                                unknownFields = Foundation.Data(unknown)
+                            }
+
+                            public func encode(to writer: inout ProtoMorphic.ProtoWriter) {
+                                if let value = destination { writer.writeString(field: 1, value) }
+                                writer.writeRaw(unknownFields)
+                            }
+                        }
+
+                        public struct Output: ProtoMorphic.ProtoMessage {
+                            public static let protoMessageName = "test.navigation.Push.Output"
+
+                            public var unknownFields = Foundation.Data()
+
+                            public init() {}
+
+                            public static let protoFields: [Swift.String: ProtoMorphic.ProtoField] = [:]
+
+                            public init(protoReader reader: inout ProtoMorphic.ProtoReader) throws {
+                                var unknown: [Swift.UInt8] = []
+                                while let number = try reader.nextField() {
+                                    switch number {
+                                    default: try reader.skipField(into: &unknown)
+                                    }
+                                }
+                                unknownFields = Foundation.Data(unknown)
+                            }
+
+                            public func encode(to writer: inout ProtoMorphic.ProtoWriter) {
+                                writer.writeRaw(unknownFields)
+                            }
+                        }
+
+                        public static let protoFields: [Swift.String: ProtoMorphic.ProtoField] = [
+                            "input": ProtoMorphic.ProtoField(1, .lengthDelimited, message: { Test_Navigation_Push.Input.self }),
+                        ]
+
+                        public init(protoReader reader: inout ProtoMorphic.ProtoReader) throws {
+                            var unknown: [Swift.UInt8] = []
+                            while let number = try reader.nextField() {
+                                switch number {
+                                case 1 where reader.wireType == .lengthDelimited: input = try reader.readMessage(merging: input)
+                                default: try reader.skipField(into: &unknown)
+                                }
+                            }
+                            unknownFields = Foundation.Data(unknown)
+                        }
+
+                        public func encode(to writer: inout ProtoMorphic.ProtoWriter) {
+                            if let value = input { writer.writeMessage(field: 1, value) }
+                            writer.writeRaw(unknownFields)
+                        }
+                    }
+
+                    /// The extensions declared in case.proto.
+                    public enum Test_Navigation_CaseExtensions {
+                        /// Extension 3000 of `test.ui.Action`.
+                        public static let push = ProtoMorphic.ProtoExtension<Test_Navigation_Push>(extendee: "test.ui.Action", number: 3000, name: "test.navigation.push", codec: ProtoMorphic.ProtoCodecs.message(Test_Navigation_Push.self))
+
+                        /// Every extension in this file.
+                        public static let all: [any ProtoMorphic.AnyProtoExtension] = [Test_Navigation_CaseExtensions.push]
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given fields of interface types, then they hold the implementations",
+                proto = """
+                    edition = "2023";
+                    package test.foundation;
+                    import "protomorphic/options.proto";
+                    import "ui/ui.proto";
+                    option (protomorphic.library) = { name: "foundation" extension_start: 1000 extension_end: 1999 dependencies: "ui" };
+                    message Screen {
+                      test.ui.Component content = 1;
+                      repeated test.ui.Component children = 2;
+                      test.ui.Action on_click = 3;
+                    }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-swift. Do not edit.
+                    // Source: case.proto
+
+                    import Foundation
+                    import ProtoMorphic
+
+                    public struct Test_Foundation_Screen: ProtoMorphic.ProtoMessage {
+                        public static let protoMessageName = "test.foundation.Screen"
+
+                        public var content: (any Test_Ui_Component)? = nil
+
+                        public var children: [any Test_Ui_Component] = []
+
+                        public var onClick: (any Test_Ui_Action)? = nil
+
+                        public var unknownFields = Foundation.Data()
+
+                        public init() {}
+
+                        public init(content: (any Test_Ui_Component)? = nil, children: [any Test_Ui_Component] = [], onClick: (any Test_Ui_Action)? = nil, unknownFields: Foundation.Data = Foundation.Data()) {
+                            self.content = content
+                            self.children = children
+                            self.onClick = onClick
+                            self.unknownFields = unknownFields
+                        }
+
+                        public static let protoFields: [Swift.String: ProtoMorphic.ProtoField] = [
+                            "content": ProtoMorphic.ProtoField(1, .lengthDelimited, implementation: "test.ui.Component"),
+                            "children": ProtoMorphic.ProtoField(2, .lengthDelimited, repeated: true, implementation: "test.ui.Component"),
+                            "on_click": ProtoMorphic.ProtoField(3, .lengthDelimited, implementation: "test.ui.Action"),
+                        ]
+
+                        public init(protoReader reader: inout ProtoMorphic.ProtoReader) throws {
+                            var unknown: [Swift.UInt8] = []
+                            while let number = try reader.nextField() {
+                                switch number {
+                                case 1 where reader.wireType == .lengthDelimited: content = try reader.readImplementation(of: "test.ui.Component", merging: content, unknown: Test_Ui_Component_Unknown.init)
+                                case 2 where reader.wireType == .lengthDelimited: children.append(try reader.readImplementation(of: "test.ui.Component", unknown: Test_Ui_Component_Unknown.init))
+                                case 3 where reader.wireType == .lengthDelimited: onClick = try reader.readImplementation(of: "test.ui.Action", merging: onClick, unknown: Test_Ui_Action_Unknown.init)
+                                default: try reader.skipField(into: &unknown)
+                                }
+                            }
+                            unknownFields = Foundation.Data(unknown)
+                        }
+
+                        public func encode(to writer: inout ProtoMorphic.ProtoWriter) {
+                            if let value = content { writer.writeImplementation(field: 1, value) }
+                            for value in children { writer.writeImplementation(field: 2, value) }
+                            if let value = onClick { writer.writeImplementation(field: 3, value) }
+                            writer.writeRaw(unknownFields)
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        ).map { args ->
+            DynamicTest.dynamicTest(args.name) {
+                val files = if ("import \"ui/ui.proto\";" in args.proto) mapOf(ui, "case.proto" to args.proto) else mapOf("case.proto" to args.proto)
+                val response = generate(Protoc.request(files, toGenerate = listOf("case.proto")))
+                assertEquals("", response.error)
+                assertEquals(args.expected, response.fileList.single().content.trimEnd())
+            }
+        }
     }
 }

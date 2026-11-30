@@ -1,23 +1,22 @@
 package studio.dabble.protomorphic.kotlin
 
-import com.google.protobuf.compiler.PluginProtos.CodeGeneratorResponse
+import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.TestFactory
 import studio.dabble.protomorphic.rules.Protoc
-import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 /**
- * Interfaces as Kotlin types: an interface message is a Kotlin interface, an implementation is a
- * class implementing it with its full proto name as `id`, and a field of an interface type holds
- * the implementation itself. No wrapper class, `toX()` or `implementationNumber`.
+ * Interfaces as Kotlin types. Each case is one proto file and the whole Kotlin file it should generate:
+ * an interface message is a Kotlin interface, an implementation implements it with its full proto
+ * name as `id`, and a field of an interface type holds the implementation itself.
  */
 class InterfaceGeneratorTest {
 
-    private val ui = "ui/ui.proto" to Protoc.file(
-        "test.ui",
-        """
-        ${Protoc.library("ui", 1, 999)}
+    private val ui = "ui/ui.proto" to """
+        edition = "2023";
+        package test.ui;
+        import "protomorphic/options.proto";
+        option (protomorphic.library) = { name: "ui" extension_start: 1 extension_end: 999 };
         message Component {
           option (protomorphic.interface) = true;
           string test_tag = 1;
@@ -30,109 +29,450 @@ class InterfaceGeneratorTest {
           Input input = 1;
           extensions 100 to max;
         }
-        """,
-    )
+    """.trimIndent()
 
-    private val layout = "foundation/layout.proto" to Protoc.file(
-        "test.foundation",
-        """
-        ${Protoc.library("foundation", 1000, 1999, "ui")}
-        message Row {
-          string test_tag = 1;
-          repeated test.ui.Component children = 2;
-          test.ui.Action on_click = 3;
-        }
-        extend test.ui.Component { Row row = 1000; }
-        """,
-        "ui/ui.proto",
-    )
-
-    private val navigation = "navigation/navigation.proto" to Protoc.file(
-        "test.navigation",
-        """
-        ${Protoc.library("navigation", 3000, 3999, "ui")}
-        message Push {
-          message Input {
-            string destination = 1;
-            test.ui.Action on_error = 2;
-          }
-          message Output {}
-          Input input = 1;
-        }
-        extend test.ui.Action { Push push = 3000; }
-        message NavigationStack {
-          string test_tag = 1;
-          repeated test.ui.Component destinations = 2;
-        }
-        extend test.ui.Component { NavigationStack navigation_stack = 3001; }
-        """,
-        "ui/ui.proto",
-    )
-
-    private fun CodeGeneratorResponse.file(name: String): String {
-        assertEquals("", error)
-        return fileList.single { it.name == name }.content
-    }
-
-    @Test
-    fun interfaceIsAKotlinInterface() {
-        val ui = generate(Protoc.request(mapOf(ui))).file("test/ui/Ui.kt")
-        assertTrue("public interface Component : studio.dabble.protomorphic.Implementation {" in ui, ui)
-        assertTrue("public val testTag: kotlin.String?" in ui, ui)
-        assertFalse("data class Component(" in ui, "an interface has no wrapper class")
-        assertFalse("implementationNumber" in ui, ui)
-        assertFalse("interface Implementation" in ui, "the interface itself is the type implementations implement")
-    }
-
-    @Test
-    fun abstractTypesAreTypeParametersOfTheInterface() {
-        val ui = generate(Protoc.request(mapOf(ui))).file("test/ui/Ui.kt")
-        assertTrue("public interface Action<Input : kotlin.Any, Output : kotlin.Any> : studio.dabble.protomorphic.Implementation {" in ui, ui)
-        assertTrue("public val input: Input?" in ui, ui)
-        assertFalse("data class Input(" in ui, "abstract types are not generated")
-    }
-
-    @Test
-    fun implementationImplementsTheInterfaceWithItsFullNameAsId() {
-        val layout = generate(Protoc.request(mapOf(ui, layout))).file("test/foundation/Layout.kt")
-        assertTrue("public data class Row(" in layout, layout)
-        assertTrue(") : test.ui.Component {" in layout, layout)
-        assertTrue("override val testTag: kotlin.String? = null," in layout, layout)
-        assertTrue("public const val ID: kotlin.String = \"test.foundation.Row\"" in layout, layout)
-        assertTrue("override val id: kotlin.String get() = ID" in layout, layout)
-        assertFalse("fun toComponent()" in layout, "an implementation is already a Component")
-    }
-
-    @Test
-    fun implementationBindsTheAbstractTypesToItsOwn() {
-        val navigation = generate(Protoc.request(mapOf(ui, navigation))).file("test/navigation/Navigation.kt")
-        assertTrue(") : test.ui.Action<test.navigation.Push.Input, test.navigation.Push.Output> {" in navigation, navigation)
-        assertTrue("override val input: test.navigation.Push.Input? = null," in navigation, navigation)
-        assertTrue("public const val ID: kotlin.String = \"test.navigation.Push\"" in navigation, navigation)
-    }
-
-    @Test
-    fun interfaceFieldsHoldImplementations() {
-        val response = generate(Protoc.request(mapOf(ui, layout, navigation)))
-        val layout = response.file("test/foundation/Layout.kt")
-        assertTrue("public val children: kotlin.collections.List<test.ui.Component> = kotlin.collections.emptyList()," in layout, layout)
-        assertTrue("public val onClick: test.ui.Action<*, *>? = null," in layout, layout)
-        val navigation = response.file("test/navigation/Navigation.kt")
-        assertTrue("public val onError: test.ui.Action<*, *>? = null," in navigation, navigation)
-        assertTrue("public val destinations: kotlin.collections.List<test.ui.Component> = kotlin.collections.emptyList()," in navigation, navigation)
-    }
-
-    @Test
-    fun eachFileListsTheImplementationsItAdds() {
-        val navigation = generate(Protoc.request(mapOf(ui, navigation))).file("test/navigation/Navigation.kt")
-        assertTrue("public object NavigationImplementations {" in navigation, navigation)
-        assertTrue(
-            "interfaceName = \"test.ui.Action\", id = test.navigation.Push.ID, number = 3000, adapter = test.navigation.Push.ADAPTER," in navigation,
-            navigation,
+    @TestFactory
+    fun interfacesAndImplementations(): List<DynamicTest> {
+        data class Args(
+            val name: String,
+            val proto: String,
+            val expected: String,
         )
-        assertTrue(
-            "interfaceName = \"test.ui.Component\", id = test.navigation.NavigationStack.ID, number = 3001, adapter = test.navigation.NavigationStack.ADAPTER," in navigation,
-            navigation,
-        )
+        return listOf(
+            Args(
+                name = "given an interface, then it is an interface with an Unknown implementation and an InterfaceAdapter",
+                proto = """
+                    edition = "2023";
+                    package test.ui;
+                    import "protomorphic/options.proto";
+                    option (protomorphic.library) = { name: "ui" extension_start: 1 extension_end: 999 };
+                    message Component {
+                      option (protomorphic.interface) = true;
+                      string test_tag = 1;
+                      extensions 100 to max;
+                    }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-kotlin. Do not edit.
+                    // Source: case.proto
+                    @file:Suppress("RedundantVisibilityModifier", "unused", "RemoveRedundantQualifierName")
+
+                    package test.ui
+
+                    public interface Component : studio.dabble.protomorphic.Implementation {
+                      public val testTag: kotlin.String?
+
+                      /** An implementation of [Component] this client has no adapter for, kept as its extension number and encoded bytes. */
+                      public data class Unknown(
+                        public val number: kotlin.Int,
+                        public val bytes: okio.ByteString,
+                      ) : test.ui.Component {
+                        override val id: kotlin.String get() = ""
+
+                        override val testTag: kotlin.String? get() = null
+                      }
+
+                      public companion object {
+                        public val ADAPTER: studio.dabble.protomorphic.InterfaceAdapter<test.ui.Component> =
+                          studio.dabble.protomorphic.InterfaceAdapter("test.ui.Component") { number, bytes -> test.ui.Component.Unknown(number, bytes) }
+                      }
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given an interface with abstract types, then they are its type parameters",
+                proto = """
+                    edition = "2023";
+                    package test.ui;
+                    import "protomorphic/options.proto";
+                    option (protomorphic.library) = { name: "ui" extension_start: 1 extension_end: 999 };
+                    message Action {
+                      option (protomorphic.interface) = true;
+                      message Input {}
+                      message Output {}
+                      Input input = 1;
+                      extensions 100 to max;
+                    }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-kotlin. Do not edit.
+                    // Source: case.proto
+                    @file:Suppress("RedundantVisibilityModifier", "unused", "RemoveRedundantQualifierName")
+
+                    package test.ui
+
+                    public interface Action<Input : kotlin.Any, Output : kotlin.Any> : studio.dabble.protomorphic.Implementation {
+                      public val input: Input?
+
+                      /** An implementation of [Action] this client has no adapter for, kept as its extension number and encoded bytes. */
+                      public data class Unknown(
+                        public val number: kotlin.Int,
+                        public val bytes: okio.ByteString,
+                      ) : test.ui.Action<kotlin.Any, kotlin.Any> {
+                        override val id: kotlin.String get() = ""
+
+                        override val input: kotlin.Any? get() = null
+                      }
+
+                      public companion object {
+                        public val ADAPTER: studio.dabble.protomorphic.InterfaceAdapter<test.ui.Action<*, *>> =
+                          studio.dabble.protomorphic.InterfaceAdapter("test.ui.Action") { number, bytes -> test.ui.Action.Unknown(number, bytes) }
+                      }
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given an implementation, then it implements the interface with its full proto name as its id",
+                proto = """
+                    edition = "2023";
+                    package test.foundation;
+                    import "protomorphic/options.proto";
+                    import "ui/ui.proto";
+                    option (protomorphic.library) = { name: "foundation" extension_start: 1000 extension_end: 1999 dependencies: "ui" };
+                    message Row {
+                      string test_tag = 1;
+                    }
+                    extend test.ui.Component { Row row = 1000; }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-kotlin. Do not edit.
+                    // Source: case.proto
+                    @file:Suppress("RedundantVisibilityModifier", "unused", "RemoveRedundantQualifierName")
+
+                    package test.foundation
+
+                    public data class Row(
+                      override val testTag: kotlin.String? = null,
+                      public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
+                    ) : test.ui.Component {
+                      override val id: kotlin.String get() = ID
+
+                      public companion object {
+                        public const val ID: kotlin.String = "test.foundation.Row"
+
+                        public val ADAPTER: studio.dabble.protomorphic.MessageAdapter<test.foundation.Row> = object : studio.dabble.protomorphic.MessageAdapter<test.foundation.Row>(
+                          com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, test.foundation.Row::class,
+                          "type.googleapis.com/test.foundation.Row", com.squareup.wire.Syntax.PROTO_3, test.foundation.Row(), "case.proto",
+                        ) {
+
+                          override val fields: kotlin.collections.Map<kotlin.String, studio.dabble.protomorphic.ProtoField> by lazy {
+                            kotlin.collections.mapOf(
+                              "test_tag" to studio.dabble.protomorphic.ProtoField(1, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED),
+                            )
+                          }
+
+                          override fun encodedSize(`value`: test.foundation.Row): kotlin.Int {
+                            var size = value.unknownFields.size
+                            size += com.squareup.wire.ProtoAdapter.STRING.encodedSizeWithTag(1, value.testTag)
+                            return size
+                          }
+
+                          override fun encode(writer: com.squareup.wire.ProtoWriter, `value`: test.foundation.Row) {
+                            com.squareup.wire.ProtoAdapter.STRING.encodeWithTag(writer, 1, value.testTag)
+                            writer.writeBytes(value.unknownFields)
+                          }
+
+                          override fun decode(reader: com.squareup.wire.ProtoReader): test.foundation.Row {
+                            var v_testTag: kotlin.String? = null
+                            val unknownFields = reader.forEachTag { tag ->
+                              when (tag) {
+                                1 -> v_testTag = com.squareup.wire.ProtoAdapter.STRING.decode(reader)
+                                else -> reader.readUnknownField(tag)
+                              }
+                            }
+                            return test.foundation.Row(
+                              testTag = v_testTag,
+                              unknownFields = unknownFields,
+                            )
+                          }
+
+                          override fun redact(`value`: test.foundation.Row): test.foundation.Row = value
+                        }
+                      }
+                    }
+
+                    /** The extensions declared in case.proto. */
+                    public object CaseExtensions {
+                      /**
+                       * Extension 1000 of `test.ui.Component`.
+                       */
+                      public val row: studio.dabble.protomorphic.ProtoExtension<test.foundation.Row> =
+                        studio.dabble.protomorphic.ProtoExtension("test.ui.Component", 1000, "test.foundation.row", test.foundation.Row.ADAPTER)
+
+                      /** Every extension in this file. */
+                      public val all: kotlin.collections.List<studio.dabble.protomorphic.ProtoExtension<*>> by lazy {
+                        kotlin.collections.listOf(test.foundation.CaseExtensions.row)
+                      }
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given an implementation of an interface with abstract types, then it binds them to its own Input and Output",
+                proto = """
+                    edition = "2023";
+                    package test.navigation;
+                    import "protomorphic/options.proto";
+                    import "ui/ui.proto";
+                    option (protomorphic.library) = { name: "navigation" extension_start: 3000 extension_end: 3999 dependencies: "ui" };
+                    message Push {
+                      message Input {
+                        string destination = 1;
+                      }
+                      message Output {}
+                      Input input = 1;
+                    }
+                    extend test.ui.Action { Push push = 3000; }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-kotlin. Do not edit.
+                    // Source: case.proto
+                    @file:Suppress("RedundantVisibilityModifier", "unused", "RemoveRedundantQualifierName")
+
+                    package test.navigation
+
+                    public data class Push(
+                      override val input: test.navigation.Push.Input? = null,
+                      public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
+                    ) : test.ui.Action<test.navigation.Push.Input, test.navigation.Push.Output> {
+                      override val id: kotlin.String get() = ID
+
+                      public data class Input(
+                        public val destination: kotlin.String? = null,
+                        public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
+                      ) {
+
+                        public companion object {
+                          public val ADAPTER: studio.dabble.protomorphic.MessageAdapter<test.navigation.Push.Input> = object : studio.dabble.protomorphic.MessageAdapter<test.navigation.Push.Input>(
+                            com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, test.navigation.Push.Input::class,
+                            "type.googleapis.com/test.navigation.Push.Input", com.squareup.wire.Syntax.PROTO_3, test.navigation.Push.Input(), "case.proto",
+                          ) {
+
+                            override val fields: kotlin.collections.Map<kotlin.String, studio.dabble.protomorphic.ProtoField> by lazy {
+                              kotlin.collections.mapOf(
+                                "destination" to studio.dabble.protomorphic.ProtoField(1, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED),
+                              )
+                            }
+
+                            override fun encodedSize(`value`: test.navigation.Push.Input): kotlin.Int {
+                              var size = value.unknownFields.size
+                              size += com.squareup.wire.ProtoAdapter.STRING.encodedSizeWithTag(1, value.destination)
+                              return size
+                            }
+
+                            override fun encode(writer: com.squareup.wire.ProtoWriter, `value`: test.navigation.Push.Input) {
+                              com.squareup.wire.ProtoAdapter.STRING.encodeWithTag(writer, 1, value.destination)
+                              writer.writeBytes(value.unknownFields)
+                            }
+
+                            override fun decode(reader: com.squareup.wire.ProtoReader): test.navigation.Push.Input {
+                              var v_destination: kotlin.String? = null
+                              val unknownFields = reader.forEachTag { tag ->
+                                when (tag) {
+                                  1 -> v_destination = com.squareup.wire.ProtoAdapter.STRING.decode(reader)
+                                  else -> reader.readUnknownField(tag)
+                                }
+                              }
+                              return test.navigation.Push.Input(
+                                destination = v_destination,
+                                unknownFields = unknownFields,
+                              )
+                            }
+
+                            override fun redact(`value`: test.navigation.Push.Input): test.navigation.Push.Input = value
+                          }
+                        }
+                      }
+
+                      public data class Output(
+                        public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
+                      ) {
+
+                        public companion object {
+                          public val ADAPTER: studio.dabble.protomorphic.MessageAdapter<test.navigation.Push.Output> = object : studio.dabble.protomorphic.MessageAdapter<test.navigation.Push.Output>(
+                            com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, test.navigation.Push.Output::class,
+                            "type.googleapis.com/test.navigation.Push.Output", com.squareup.wire.Syntax.PROTO_3, test.navigation.Push.Output(), "case.proto",
+                          ) {
+
+                            override val fields: kotlin.collections.Map<kotlin.String, studio.dabble.protomorphic.ProtoField> by lazy {
+                              kotlin.collections.mapOf(
+                              )
+                            }
+
+                            override fun encodedSize(`value`: test.navigation.Push.Output): kotlin.Int {
+                              var size = value.unknownFields.size
+                              return size
+                            }
+
+                            override fun encode(writer: com.squareup.wire.ProtoWriter, `value`: test.navigation.Push.Output) {
+                              writer.writeBytes(value.unknownFields)
+                            }
+
+                            override fun decode(reader: com.squareup.wire.ProtoReader): test.navigation.Push.Output {
+                              val unknownFields = reader.forEachTag { tag ->
+                                when (tag) {
+                                  else -> reader.readUnknownField(tag)
+                                }
+                              }
+                              return test.navigation.Push.Output(
+                                unknownFields = unknownFields,
+                              )
+                            }
+
+                            override fun redact(`value`: test.navigation.Push.Output): test.navigation.Push.Output = value
+                          }
+                        }
+                      }
+
+                      public companion object {
+                        public const val ID: kotlin.String = "test.navigation.Push"
+
+                        public val ADAPTER: studio.dabble.protomorphic.MessageAdapter<test.navigation.Push> = object : studio.dabble.protomorphic.MessageAdapter<test.navigation.Push>(
+                          com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, test.navigation.Push::class,
+                          "type.googleapis.com/test.navigation.Push", com.squareup.wire.Syntax.PROTO_3, test.navigation.Push(), "case.proto",
+                        ) {
+
+                          override val fields: kotlin.collections.Map<kotlin.String, studio.dabble.protomorphic.ProtoField> by lazy {
+                            kotlin.collections.mapOf(
+                              "input" to studio.dabble.protomorphic.ProtoField(1, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, messageAdapter = { test.navigation.Push.Input.ADAPTER }),
+                            )
+                          }
+
+                          override fun encodedSize(`value`: test.navigation.Push): kotlin.Int {
+                            var size = value.unknownFields.size
+                            size += test.navigation.Push.Input.ADAPTER.encodedSizeWithTag(1, value.input)
+                            return size
+                          }
+
+                          override fun encode(writer: com.squareup.wire.ProtoWriter, `value`: test.navigation.Push) {
+                            test.navigation.Push.Input.ADAPTER.encodeWithTag(writer, 1, value.input)
+                            writer.writeBytes(value.unknownFields)
+                          }
+
+                          override fun decode(reader: com.squareup.wire.ProtoReader): test.navigation.Push {
+                            var v_input: test.navigation.Push.Input? = null
+                            val unknownFields = reader.forEachTag { tag ->
+                              when (tag) {
+                                1 -> v_input = v_input.let { previous -> if (previous == null) test.navigation.Push.Input.ADAPTER.decode(reader) else test.navigation.Push.Input.ADAPTER.decode(okio.Buffer().write(test.navigation.Push.Input.ADAPTER.encodeByteString(previous)).write(reader.readBytes()).readByteString()) }
+                                else -> reader.readUnknownField(tag)
+                              }
+                            }
+                            return test.navigation.Push(
+                              input = v_input,
+                              unknownFields = unknownFields,
+                            )
+                          }
+
+                          override fun redact(`value`: test.navigation.Push): test.navigation.Push = value
+                        }
+                      }
+                    }
+
+                    /** The extensions declared in case.proto. */
+                    public object CaseExtensions {
+                      /**
+                       * Extension 3000 of `test.ui.Action`.
+                       */
+                      public val push: studio.dabble.protomorphic.ProtoExtension<test.navigation.Push> =
+                        studio.dabble.protomorphic.ProtoExtension("test.ui.Action", 3000, "test.navigation.push", test.navigation.Push.ADAPTER)
+
+                      /** Every extension in this file. */
+                      public val all: kotlin.collections.List<studio.dabble.protomorphic.ProtoExtension<*>> by lazy {
+                        kotlin.collections.listOf(test.navigation.CaseExtensions.push)
+                      }
+                    }
+                """.trimIndent(),
+            ),
+            Args(
+                name = "given fields of interface types, then they hold the implementations",
+                proto = """
+                    edition = "2023";
+                    package test.foundation;
+                    import "protomorphic/options.proto";
+                    import "ui/ui.proto";
+                    option (protomorphic.library) = { name: "foundation" extension_start: 1000 extension_end: 1999 dependencies: "ui" };
+                    message Screen {
+                      test.ui.Component content = 1;
+                      repeated test.ui.Component children = 2;
+                      test.ui.Action on_click = 3;
+                    }
+                """.trimIndent(),
+                expected = """
+                    // Code generated by protoc-gen-protomorphic-kotlin. Do not edit.
+                    // Source: case.proto
+                    @file:Suppress("RedundantVisibilityModifier", "unused", "RemoveRedundantQualifierName")
+
+                    package test.foundation
+
+                    public data class Screen(
+                      public val content: test.ui.Component? = null,
+                      public val children: kotlin.collections.List<test.ui.Component> = kotlin.collections.emptyList(),
+                      public val onClick: test.ui.Action<*, *>? = null,
+                      public val unknownFields: okio.ByteString = okio.ByteString.EMPTY,
+                    ) {
+
+                      public companion object {
+                        public val ADAPTER: studio.dabble.protomorphic.MessageAdapter<test.foundation.Screen> = object : studio.dabble.protomorphic.MessageAdapter<test.foundation.Screen>(
+                          com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, test.foundation.Screen::class,
+                          "type.googleapis.com/test.foundation.Screen", com.squareup.wire.Syntax.PROTO_3, test.foundation.Screen(), "case.proto",
+                        ) {
+                          private val childrenAdapter by lazy { test.ui.Component.ADAPTER.asRepeated() }
+
+                          override val fields: kotlin.collections.Map<kotlin.String, studio.dabble.protomorphic.ProtoField> by lazy {
+                            kotlin.collections.mapOf(
+                              "content" to studio.dabble.protomorphic.ProtoField(1, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, messageAdapter = { test.ui.Component.ADAPTER }),
+                              "children" to studio.dabble.protomorphic.ProtoField(2, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, repeated = true),
+                              "on_click" to studio.dabble.protomorphic.ProtoField(3, com.squareup.wire.FieldEncoding.LENGTH_DELIMITED, messageAdapter = { test.ui.Action.ADAPTER }),
+                            )
+                          }
+
+                          override fun encodedSize(`value`: test.foundation.Screen): kotlin.Int {
+                            var size = value.unknownFields.size
+                            size += test.ui.Component.ADAPTER.encodedSizeWithTag(1, value.content)
+                            size += childrenAdapter.encodedSizeWithTag(2, value.children)
+                            size += test.ui.Action.ADAPTER.encodedSizeWithTag(3, value.onClick)
+                            return size
+                          }
+
+                          override fun encode(writer: com.squareup.wire.ProtoWriter, `value`: test.foundation.Screen) {
+                            test.ui.Component.ADAPTER.encodeWithTag(writer, 1, value.content)
+                            childrenAdapter.encodeWithTag(writer, 2, value.children)
+                            test.ui.Action.ADAPTER.encodeWithTag(writer, 3, value.onClick)
+                            writer.writeBytes(value.unknownFields)
+                          }
+
+                          override fun decode(reader: com.squareup.wire.ProtoReader): test.foundation.Screen {
+                            var v_content: test.ui.Component? = null
+                            val v_children = kotlin.collections.mutableListOf<test.ui.Component>()
+                            var v_onClick: test.ui.Action<*, *>? = null
+                            val unknownFields = reader.forEachTag { tag ->
+                              when (tag) {
+                                1 -> v_content = v_content.let { previous -> if (previous == null) test.ui.Component.ADAPTER.decode(reader) else test.ui.Component.ADAPTER.decode(okio.Buffer().write(test.ui.Component.ADAPTER.encodeByteString(previous)).write(reader.readBytes()).readByteString()) }
+                                2 -> v_children.add(test.ui.Component.ADAPTER.decode(reader))
+                                3 -> v_onClick = v_onClick.let { previous -> if (previous == null) test.ui.Action.ADAPTER.decode(reader) else test.ui.Action.ADAPTER.decode(okio.Buffer().write(test.ui.Action.ADAPTER.encodeByteString(previous)).write(reader.readBytes()).readByteString()) }
+                                else -> reader.readUnknownField(tag)
+                              }
+                            }
+                            return test.foundation.Screen(
+                              content = v_content,
+                              children = v_children,
+                              onClick = v_onClick,
+                              unknownFields = unknownFields,
+                            )
+                          }
+
+                          override fun redact(`value`: test.foundation.Screen): test.foundation.Screen = value
+                        }
+                      }
+                    }
+                """.trimIndent(),
+            ),
+        ).map { args ->
+            DynamicTest.dynamicTest(args.name) {
+                val files = if ("import \"ui/ui.proto\";" in args.proto) mapOf(ui, "case.proto" to args.proto) else mapOf("case.proto" to args.proto)
+                val response = generate(Protoc.request(files, toGenerate = listOf("case.proto")))
+                assertEquals("", response.error)
+                assertEquals(args.expected, response.fileList.single().content.trimEnd())
+            }
+        }
     }
 }
