@@ -100,17 +100,17 @@ class SwiftGenerator(private val schema: Schema) {
 
     private fun message(w: SwiftWriter, context: FileContext, message: Descriptor, path: List<Int>) {
         if (message.options.mapEntry) return
+        if (schema.isInterface(message)) return interfaceType(w, message, path)
         val file = context.file
         val self = swiftName(message)
         val name = if (message.containingType == null) self else typeName(message.name)
-        val isInterface = schema.isInterface(message)
-        val props = if (isInterface) emptyList() else message.fields.filter { it.realContainingOneof == null }.map { Prop(it) }
-        val oneofs = if (isInterface) emptyList() else message.realOneofs.map { Oneof(message, it) }
+        val props = message.fields.filter { it.realContainingOneof == null }.map { Prop(it) }
+        val oneofs = message.realOneofs.map { Oneof(message, it) }
         val implemented = context.implementations[message.fullName].orEmpty()
         val interfaces = implemented.distinctBy { it.containingType.fullName }
 
         // Initializer parameters in declaration order; a oneof sits where its first field is.
-        val parameters: List<Any> = if (isInterface) emptyList() else message.fields.mapNotNull { field ->
+        val parameters: List<Any> = message.fields.mapNotNull { field ->
             val oneof = field.realContainingOneof
             when {
                 oneof == null -> props.first { it.field == field }
@@ -119,13 +119,17 @@ class SwiftGenerator(private val schema: Schema) {
             }
         }
 
-        val conformances = listOf("ProtoMorphic.ProtoMessage") + interfaces.map { swiftName(it.containingType) + ".Implementation" }
+        val conformances = listOf("ProtoMorphic.ProtoMessage") + interfaces.map { swiftName(it.containingType) }
         w.line()
         w.doc(schema.comment(file, path))
         deprecated(w, message.options.deprecated)
         w.block("public struct $name: ${conformances.joinToString()}") {
             w.line("public static let protoMessageName = \"${message.fullName}\"")
             w.line()
+            if (interfaces.isNotEmpty()) {
+                w.line("public static let id = \"${message.fullName}\"")
+                w.line()
+            }
             parameters.forEach { p ->
                 when (p) {
                     is Prop -> p.declare(w, file, path)
@@ -139,7 +143,7 @@ class SwiftGenerator(private val schema: Schema) {
             w.line("public var unknownFields = Foundation.Data()")
             w.line()
             w.line("public init() {}")
-            if (parameters.isNotEmpty() || isInterface) {
+            if (parameters.isNotEmpty()) {
                 w.line()
                 val params = parameters.map { p ->
                     when (p) {
@@ -160,42 +164,60 @@ class SwiftGenerator(private val schema: Schema) {
                     w.line("self.unknownFields = unknownFields")
                 }
             }
-            interfaces.forEach { ext ->
-                val iface = swiftName(ext.containingType)
-                w.line()
-                w.block("public func to${ext.containingType.name}() -> $iface") {
-                    w.line("$iface(unknownFields: ProtoMorphic.ProtoExtensions.only(${context.extensionRef(ext)}, self))")
-                }
-            }
-            if (isInterface) interfaceMembers(w, message, path)
             oneofs.forEach { oneofType(w, file, path, it) }
             message.enumTypes.forEach { enum(w, context, it, path + listOf(4, it.index)) }
-            if (!isInterface) message.nestedTypes.forEach { message(w, context, it, path + listOf(3, it.index)) }
-            codec(w, message, props, oneofs, isInterface)
+            message.nestedTypes.forEach { message(w, context, it, path + listOf(3, it.index)) }
+            codec(w, message, props, oneofs)
         }
     }
 
-    private fun interfaceMembers(w: SwiftWriter, message: Descriptor, path: List<Int>) {
+    /**
+     * An interface message is a protocol: its fields are requirements, and its nested messages are
+     * associated types, bound by each implementation to its own nested messages of the same names.
+     * `<Protocol>_Unknown` holds an implementation the client has no adapter for; it sits beside the
+     * protocol, since Swift cannot nest types in a protocol.
+     */
+    private fun interfaceType(w: SwiftWriter, message: Descriptor, path: List<Int>) {
         val self = swiftName(message)
         val abstract = message.fields.map { Prop(it) }
-        val abstractTypes = message.nestedTypes.filterNot { it.options.mapEntry }
+        val types = abstractTypes(message)
+        fun bound(type: String, to: (Descriptor) -> String) = types.fold(type) { t, abstractType -> t.replace(swiftName(abstractType), to(abstractType)) }
         w.line()
-        w.line("/// Field number of the implementation this value holds, or nil when it holds none.")
-        w.block("public var implementationNumber: Swift.Int?") {
-            w.line("ProtoMorphic.ProtoExtensions.firstNumber(unknownFields, skipping: [${abstract.joinToString { it.field.number.toString() }}])")
-        }
-        w.line()
-        w.line("/// Conformed to by each message declared as an implementation of `${message.name}` in the same file as its extension.")
-        w.block("public protocol Implementation: ProtoMorphic.ProtoMessage") {
-            abstractTypes.forEach { w.line("associatedtype ${typeName(it.name)}: ProtoMorphic.ProtoMessage") }
+        w.doc(schema.comment(message.file, path))
+        deprecated(w, message.options.deprecated)
+        w.block("public protocol $self: ProtoMorphic.Implementation") {
+            types.forEach { w.line("associatedtype ${typeName(it.name)}: ProtoMorphic.ProtoMessage") }
             abstract.forEach { p ->
                 w.doc(schema.comment(message.file, path + listOf(2, p.field.index)))
-                val type = abstractTypes.fold(p.type) { t, abstractType -> t.replace(swiftName(abstractType), typeName(abstractType.name)) }
-                w.line("var ${p.property}: $type { get }")
+                w.line("var ${p.property}: ${bound(p.type) { typeName(it.name) }} { get }")
             }
-            w.line("func to${message.name}() -> $self")
+        }
+        w.line()
+        w.line("/// An implementation of `${message.name}` this client has no adapter for, kept as its extension number and encoded bytes.")
+        w.block("public struct ${self}_Unknown: $self") {
+            w.line("public static let id = \"\"")
+            types.forEach {
+                w.line()
+                w.line("public typealias ${typeName(it.name)} = ProtoMorphic.UnknownMessage")
+            }
+            w.line()
+            w.line("public var number: Swift.Int")
+            w.line()
+            w.line("public var bytes: Foundation.Data")
+            w.line()
+            w.block("public init(number: Swift.Int, bytes: Foundation.Data)") {
+                w.line("self.number = number")
+                w.line("self.bytes = bytes")
+            }
+            abstract.forEach { p ->
+                w.line()
+                w.line("public var ${p.property}: ${bound(p.type) { "ProtoMorphic.UnknownMessage" }} { ${p.default} }")
+            }
         }
     }
+
+    /** An interface's abstract types: its nested messages, which become associated types. */
+    private fun abstractTypes(iface: Descriptor): List<Descriptor> = iface.nestedTypes.filterNot { it.options.mapEntry }
 
     private fun oneofType(w: SwiftWriter, file: FileDescriptor, path: List<Int>, oneof: Oneof) {
         val indirect = oneof.cases.any { it.field.type == Type.MESSAGE }
@@ -209,10 +231,10 @@ class SwiftGenerator(private val schema: Schema) {
         }
     }
 
-    private fun codec(w: SwiftWriter, message: Descriptor, props: List<Prop>, oneofs: List<Oneof>, isInterface: Boolean) {
+    private fun codec(w: SwiftWriter, message: Descriptor, props: List<Prop>, oneofs: List<Oneof>) {
         val ordered: List<Member> = (props + oneofs.flatMap { it.cases }).sortedBy { it.field.number }
         w.line()
-        val fields = if (isInterface) emptyList() else message.fields
+        val fields = message.fields
         if (fields.isEmpty()) {
             w.line("public static let protoFields: [Swift.String: ProtoMorphic.ProtoField] = [:]")
         } else {
@@ -220,7 +242,11 @@ class SwiftGenerator(private val schema: Schema) {
             fields.forEach { f ->
                 val element = element(f)
                 val repeated = if (f.isRepeated) ", repeated: true" else ""
-                val nested = if (!f.isRepeated && element.generatedMessage) ", message: { ${element.type}.self }" else ""
+                val nested = when {
+                    element.implementation != null -> ", implementation: \"${element.implementation}\""
+                    !f.isRepeated && element.generatedMessage -> ", message: { ${element.type}.self }"
+                    else -> ""
+                }
                 w.line("    \"${f.name}\": ProtoMorphic.ProtoField(${f.number}, .${element.wireType}$repeated$nested),")
             }
             w.line("]")
@@ -280,7 +306,7 @@ class SwiftGenerator(private val schema: Schema) {
             w.line("/// Every extension in this file.")
             w.line("public static let all: [any ProtoMorphic.AnyProtoExtension] = [${context.extensions.joinToString { context.extensionRef(it) }}]")
         }
-        context.extensions.forEach { ext ->
+        context.extensions.filterNot { schema.isInterface(it.containingType) }.forEach { ext ->
             val extendee = swiftName(ext.containingType)
             val value = element(ext).type
             val property = identifier(lowerCamel(ext.name))
@@ -292,18 +318,11 @@ class SwiftGenerator(private val schema: Schema) {
                     w.line("ProtoMorphic.ProtoExtensions.get(unknownFields, $ref)")
                 }
                 w.line()
-                if (schema.isInterface(ext.containingType)) {
-                    w.line("/// A `${ext.containingType.name}` holding `value` as its implementation.")
-                    w.block("public static func $property(_ value: $value) -> $extendee") {
-                        w.line("$extendee(unknownFields: ProtoMorphic.ProtoExtensions.only($ref, value))")
-                    }
-                } else {
-                    w.line("/// This value with the `$property` extension set to `value`.")
-                    w.block("public func with${upperCamel(ext.name)}(_ value: $value) -> $extendee") {
-                        w.line("var copy = self")
-                        w.line("copy.unknownFields = ProtoMorphic.ProtoExtensions.set(unknownFields, $ref, value)")
-                        w.line("return copy")
-                    }
+                w.line("/// This value with the `$property` extension set to `value`.")
+                w.block("public func with${upperCamel(ext.name)}(_ value: $value) -> $extendee") {
+                    w.line("var copy = self")
+                    w.line("copy.unknownFields = ProtoMorphic.ProtoExtensions.set(unknownFields, $ref, value)")
+                    w.line("return copy")
                 }
             }
         }
@@ -352,14 +371,23 @@ class SwiftGenerator(private val schema: Schema) {
         private val mapKey by lazy { element(field.messageType.findFieldByNumber(1)) }
         private val mapValue by lazy { element(field.messageType.findFieldByNumber(2)) }
 
-        /** Singular generated messages are boxed, so a message can contain itself and stay a value. */
-        val boxed get() = kind == Kind.NULLABLE && element.generatedMessage
+        init {
+            if (element.implementation != null && kind == Kind.MAP) {
+                throw SchemaException("${field.fullName}: maps of interface values are not supported in Swift")
+            }
+        }
+
+        /**
+         * Singular generated messages are boxed, so a message can contain itself and stay a value.
+         * An existential (`any Protocol`) is already stored indirectly.
+         */
+        val boxed get() = kind == Kind.NULLABLE && element.generatedMessage && element.implementation == null
 
         val type: String
             get() = when (kind) {
                 Kind.MAP -> "[${mapKey.type}: ${mapValue.type}]"
                 Kind.REPEATED -> "[${element.type}]"
-                Kind.NULLABLE -> "${element.type}?"
+                Kind.NULLABLE -> if (element.implementation != null) "(${element.type})?" else "${element.type}?"
                 Kind.IMPLICIT -> element.type
             }
 
@@ -402,6 +430,8 @@ class SwiftGenerator(private val schema: Schema) {
                     )
                 }
                 Kind.REPEATED -> when {
+                    element.implementation != null ->
+                        w.line("case $number where reader.wireType == .lengthDelimited: $property.append(try reader.readImplementation(of: \"${element.implementation}\", unknown: ${element.unknown}.init))")
                     field.type == Type.ENUM ->
                         w.line("case $number where reader.wireType == .varint || reader.wireType == .lengthDelimited: try reader.readRepeatedEnum(&$property, unknown: &unknown)")
                     field.type in LENGTH_DELIMITED ->
@@ -411,7 +441,11 @@ class SwiftGenerator(private val schema: Schema) {
                 }
                 Kind.NULLABLE, Kind.IMPLICIT -> when (field.type) {
                     Type.ENUM -> w.line("case $number where reader.wireType == .varint: if let value = try reader.readEnum(${element.type}.self, unknown: &unknown) { $property = value }")
-                    Type.MESSAGE -> w.line("case $number where reader.wireType == .lengthDelimited: $property = try reader.readMessage(merging: $property)")
+                    Type.MESSAGE -> if (element.implementation != null) {
+                        w.line("case $number where reader.wireType == .lengthDelimited: $property = try reader.readImplementation(of: \"${element.implementation}\", merging: $property, unknown: ${element.unknown}.init)")
+                    } else {
+                        w.line("case $number where reader.wireType == .lengthDelimited: $property = try reader.readMessage(merging: $property)")
+                    }
                     else -> w.line("case $number where reader.wireType == .${element.wireType}: $property = try reader.${element.read}")
                 }
             }
@@ -453,7 +487,9 @@ class SwiftGenerator(private val schema: Schema) {
         }
 
         val caseName = identifier(lowerCamel(field.name))
-        private val element = element(field)
+        private val element = element(field).also {
+            if (it.implementation != null) throw SchemaException("${field.fullName}: interface values in a oneof are not supported in Swift")
+        }
         val valueType = element.type
 
         override fun decode(w: SwiftWriter) {
@@ -488,6 +524,10 @@ class SwiftGenerator(private val schema: Schema) {
         val zero: String,
         val codec: String,
         val generatedMessage: Boolean = false,
+        /** For a value of an interface type: the interface's proto name. */
+        val implementation: String? = null,
+        /** For a value of an interface type: its `_Unknown` struct. */
+        val unknown: String? = null,
     )
 
     private fun scalar(type: String, wireType: String, name: String, zero: String, codec: String = name.replaceFirstChar { it.lowercase() }) =
@@ -522,6 +562,13 @@ class SwiftGenerator(private val schema: Schema) {
             val known = wellKnown[field.messageType.fullName]
             if (known == null && field.messageType.fullName.startsWith("google.protobuf.")) {
                 throw SchemaException("${field.fullName}: ${field.messageType.fullName} is not supported as a field type")
+            }
+            if (schema.isInterface(field.messageType)) {
+                val iface = swiftName(field.messageType)
+                return Element(
+                    "any $iface", "lengthDelimited", "", "writeImplementation", "nil", "",
+                    generatedMessage = true, implementation = field.messageType.fullName, unknown = "${iface}_Unknown",
+                )
             }
             val type = known?.first ?: swiftName(field.messageType)
             Element(
